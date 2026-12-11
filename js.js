@@ -1,34 +1,10 @@
-//global variables
-var wzmBrowser = typeof browser !== 'undefined' ? browser : null;
-var wzmChrome = typeof chrome !== 'undefined' ? chrome : null;
-var wzmRuntime = (wzmChrome && wzmChrome.runtime) || (wzmBrowser && wzmBrowser.runtime) || null;
-var wzmUsePromiseApi = !!wzmBrowser && (!wzmChrome || wzmChrome === wzmBrowser);
-var wzmStorageLocal = (wzmChrome && wzmChrome.storage && wzmChrome.storage.local) || (wzmBrowser && wzmBrowser.storage && wzmBrowser.storage.local) || null;
+const wzmRuntime = wzmFilterSettings.api.runtime;
 var wzmUserAgent = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
 var wzmIsSafari = /Safari/i.test(wzmUserAgent) && !/(Chrome|Chromium|Edg|OPR|Brave)/i.test(wzmUserAgent);
 var wzmIsIOS = /iP(hone|ad|od)/i.test(wzmUserAgent) || (wzmUserAgent.indexOf('Mac') > -1 && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1);
 function wzmSendMessage(message, callback) {
-    if (!wzmRuntime || !wzmRuntime.sendMessage) {
-        if (callback) callback();
-        return;
-    }
-    if (wzmUsePromiseApi) {
-        try {
-            var p = wzmRuntime.sendMessage(message);
-            if (callback) p.then(callback).catch(function () { callback(); });
-            return p;
-        }
-        catch (err) {
-            if (callback) callback();
-            return;
-        }
-    }
-    try {
-        return wzmRuntime.sendMessage(message, callback);
-    }
-    catch (err) {
-        if (callback) callback();
-    }
+    const delivery = wzmFilterSettings.call(wzmRuntime, 'sendMessage', message);
+    delivery.then(callback, () => { if (callback) callback(); });
 }
 function wzmAddRuntimeListener(listener) {
     if (wzmRuntime && wzmRuntime.onMessage && wzmRuntime.onMessage.addListener) {
@@ -37,45 +13,6 @@ function wzmAddRuntimeListener(listener) {
 }
 function wzmGetURL(path) {
     return (wzmRuntime && wzmRuntime.getURL) ? wzmRuntime.getURL(path) : path;
-}
-function wzmStorageGet(area, keys, callback) {
-    if (!area || !area.get) {
-        if (callback) callback({});
-        return;
-    }
-    try {
-        var maybePromise = area.get(keys);
-        if (maybePromise && typeof maybePromise.then === 'function') {
-            if (callback) maybePromise.then(callback).catch(function () { callback({}); });
-            return maybePromise;
-        }
-    } catch (err) {
-        // fall through
-    }
-    try {
-        return area.get(keys, callback);
-    } catch (err) {
-        if (callback) callback({});
-    }
-}
-function wzmStorageGetLocal(keys, callback) {
-    return wzmStorageGet(wzmStorageLocal, keys, callback);
-}
-function wzmStorageSetLocal(items) {
-    if (!wzmStorageLocal || !wzmStorageLocal.set)
-        return;
-    try {
-        var maybePromise = wzmStorageLocal.set(items);
-        if (maybePromise && typeof maybePromise.then === 'function')
-            return maybePromise;
-    } catch (err) {
-        // fall through
-    }
-    try {
-        return wzmStorageLocal.set(items);
-    } catch (err) {
-        // ignore
-    }
 }
 function wzmShouldKeepAlive() {
     return !wzmIsSafari && !wzmIsIOS && !!wzmRuntime && !!wzmRuntime.connect;
@@ -96,223 +33,187 @@ function wzmKeepAlive() {
     }
 }
 wzmKeepAlive();
-const WZM_DEFAULT_SERVER_URL = 'wss://aiserver.wizmage.com:5002/ws';
-let wzmWsGlobal = null;
-let wzmWsReqId = 0;
-let wzmWsQueue = null;
-let wzmWsFlushTimer = null;
-const wzmWsCache = new Map();
-const wzmWsPending = new Map();
-function wzmHash64(str) {
-    let h1 = 0x811c9dc5, h2 = 0x01000193;
-    for (let i = 0; i < str.length; i++) {
-        const ch = str.charCodeAt(i);
-        h1 = (h1 ^ ch) * 16777619;
-        h1 |= 0;
-        h2 = (h2 ^ ch) * 16777619;
-        h2 |= 0;
-    }
-    return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
-}
-function wzmMapAnalyzeResult(result, blockTarget) {
-    if (result === -1) return -1;
-    if (blockTarget === 'men') return (result === 1 || result === 3) ? 1 : 0;
-    if (blockTarget === 'women') return (result === 2 || result === 3) ? 1 : 0;
-    if (blockTarget === 'people') return (result !== 0) ? 1 : 0;
-    return 1;
-}
-function wzmEnsureWebSocket() {
-    if (typeof WebSocket === 'undefined')
-        return null;
-    if (!settings)
-        return null;
-    let serverUrl = settings.serverUrl || WZM_DEFAULT_SERVER_URL;
-    let ws = wzmWsGlobal;
-    if (ws && ws.url !== serverUrl) {
-        try { ws.close(); } catch (err) { /* ignore */ }
-        ws = null;
-        wzmWsGlobal = null;
-    }
-    if (!ws || ws.readyState == WebSocket.CLOSING || ws.readyState == WebSocket.CLOSED || (ws.lastMsg && Date.now() - ws.lastMsg > 1000 * 40)) {
-        try {
-            ws = new WebSocket(serverUrl);
-        } catch (err) {
-            return null;
-        }
-        ws.url = serverUrl;
-        ws.openPromise = new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-        ws.onmessage = ev => {
-            let d;
-            try { d = JSON.parse(ev.data); } catch (err) { return; }
-            if (d.pong) return;
-            if (!Array.isArray(d.results)) return;
-            for (let r of d.results) {
-                let req = ws.pendingReqs.get(r.id);
-                if (!req) continue;
-                ws.pendingReqs.delete(r.id);
-                let result = typeof r.result === 'number' ? r.result : -1;
-                wzmWsCache.set(req.cacheKey, result);
-                let waiters = wzmWsPending.get(req.cacheKey);
-                wzmWsPending.delete(req.cacheKey);
-                if (waiters) {
-                    for (let waiter of waiters)
-                        waiter.callback(wzmMapAnalyzeResult(result, waiter.blockTarget));
-                }
-            }
-            ws.lastMsg = Date.now();
-        };
-        ws.onclose = () => {
-            for (let req of ws.pendingReqs.values()) {
-                let waiters = wzmWsPending.get(req.cacheKey);
-                wzmWsPending.delete(req.cacheKey);
-                if (waiters) {
-                    for (let waiter of waiters)
-                        waiter.callback(-1);
-                }
-            }
-            ws.pendingReqs.clear();
-        };
-        ws.pendingReqs = new Map();
-        wzmWsGlobal = ws;
-    }
-    return ws;
-}
-function wzmQueueAnalyzeRequest(req) {
-    if (!wzmWsQueue) wzmWsQueue = [];
-    wzmWsQueue.push(req);
-    if (wzmWsQueue.length >= 32)
-        wzmFlushAnalyzeQueue();
-    else if (!wzmWsFlushTimer)
-        wzmWsFlushTimer = setTimeout(wzmFlushAnalyzeQueue, 50);
-}
-async function wzmFlushAnalyzeQueue() {
-    if (wzmWsFlushTimer) {
-        clearTimeout(wzmWsFlushTimer);
-        wzmWsFlushTimer = null;
-    }
-    let queue = wzmWsQueue;
-    wzmWsQueue = null;
-    if (!queue || !queue.length) return;
-    let ws = wzmEnsureWebSocket();
-    if (!ws) {
-        wzmFailAnalyzeRequests(queue);
-        return;
-    }
-    try { await ws.openPromise; } catch (err) { wzmFailAnalyzeRequests(queue); return; }
-    if (ws.readyState !== WebSocket.OPEN) {
-        wzmFailAnalyzeRequests(queue);
-        return;
-    }
-    try {
-        ws.send(JSON.stringify({ requests: queue.map(q => ({ id: q.id, url: q.url, pageUrl: q.pageUrl })) }));
-    } catch (err) {
-        wzmFailAnalyzeRequests(queue);
-        return;
-    }
-    for (let req of queue)
-        ws.pendingReqs.set(req.id, req);
-}
-function wzmFailAnalyzeRequests(queue) {
-    for (let req of queue) {
-        let waiters = wzmWsPending.get(req.cacheKey);
-        wzmWsPending.delete(req.cacheKey);
-        if (waiters) {
-            for (let waiter of waiters)
-                waiter.callback(-1);
-        }
-    }
-}
-function wzmAnalyzeViaWebSocket(imgUrl, callback) {
-    if (!imgUrl || !callback) {
-        if (callback) callback(-1);
-        return;
-    }
-    let blockTarget = (settings && settings.blockTarget) || 'all';
-    if (blockTarget === 'all') {
-        callback(1);
-        return;
-    }
-    let cacheKey = imgUrl.startsWith('data:') ? ('data:' + wzmHash64(imgUrl)) : imgUrl;
-    if (wzmWsCache.has(cacheKey)) {
-        callback(wzmMapAnalyzeResult(wzmWsCache.get(cacheKey), blockTarget));
-        return;
-    }
-    let waiters = wzmWsPending.get(cacheKey);
-    if (waiters) {
-        waiters.push({ callback, blockTarget });
-        return;
-    }
-    wzmWsPending.set(cacheKey, [{ callback, blockTarget }]);
-    wzmQueueAnalyzeRequest({ id: ++wzmWsReqId, url: imgUrl, pageUrl: location.href, cacheKey });
-}
 function wzmAnalyzeImage(imgUrl, callback) {
-    if (!callback)
-        callback = function () { };
-    if (!imgUrl) {
-        callback(-1);
-        return;
-    }
-    if (settings && (!settings.blockTarget || settings.blockTarget === 'all')) {
-        callback(1);
-        return;
+    const policy = settings;
+    if (!imgUrl || !policy) { callback(-1); return; }
+    if (policy.blockTarget === 'all') { callback(1); return; }
+    const pageUrl = location.href;
+    function direct() {
+        if (!wzmFilterSettings.isActive(settings) || settings.blockTarget !== policy.blockTarget ||
+            settings.serverUrl !== policy.serverUrl) {
+            callback(-1);
+            return;
+        }
+        wzmImageClassifier.classify(imgUrl, pageUrl, policy).then(callback);
     }
     if (wzmIsSafari || !wzmRuntime || !wzmRuntime.sendMessage) {
-        wzmAnalyzeViaWebSocket(imgUrl, callback);
+        direct();
         return;
     }
-    let responded = false;
-    let timer = setTimeout(function () {
-        if (responded)
-            return;
-        responded = true;
-        wzmAnalyzeViaWebSocket(imgUrl, callback);
-    }, 1200);
-    wzmSendMessage({ r: "getAnalyzeResponse", imgUrl, pageUrl: location.href }, (r) => {
-        if (responded)
-            return;
-        responded = true;
+
+    let finished = false;
+    // The worker already times out stalled classifications. Only repeat the
+    // request locally when the messaging channel itself is unavailable.
+    const timer = setTimeout(() => {
+        if (!finished) { finished = true; direct(); }
+    }, wzmImageClassifier.timeoutMs + 3000);
+    wzmSendMessage({ r: 'getAnalyzeResponse', imgUrl, pageUrl, blockTarget: policy.blockTarget }, result => {
+        if (finished) return;
+        finished = true;
         clearTimeout(timer);
-        if (r == undefined || r == null)
-            wzmAnalyzeViaWebSocket(imgUrl, callback);
-        else
-            callback(r);
+        if (result === undefined || result === null) direct();
+        else callback(result === 0 || result === 1 ? result : -1);
     });
 }
-function wzmAnalyzeImageLocally(img, callback) {
-    if (!callback)
-        callback = function () { };
-    if (!wzmIsSafari || !wzmRuntime || !wzmRuntime.sendMessage || !img || !img.complete || !img.naturalWidth || !img.naturalHeight) {
-        callback(-1);
-        return;
-    }
-    let canvas = document.createElement('canvas'), maxDimension = 320;
-    let scale = Math.min(1, maxDimension / Math.max(img.naturalWidth, img.naturalHeight));
-    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-    try {
-        let context = canvas.getContext('2d', { alpha: false });
-        if (!context) {
-            callback(-1);
-            return;
-        }
-        context.fillStyle = '#fff';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        context.drawImage(img, 0, 0, canvas.width, canvas.height);
-        let dataUrl = canvas.toDataURL('image/jpeg', 0.7);
-        let comma = dataUrl.indexOf(',');
-        if (comma == -1) {
-            callback(-1);
-            return;
-        }
-        wzmSendMessage({ r: 'classifyLocalImage', base64: dataUrl.slice(comma + 1) }, function (response) {
-            callback(response && response.ok ? (response.containsPerson ? 1 : 0) : -1);
+// Bound Vision work when a feed of images falls back to on-device analysis.
+const localAnalysisQueue = [];
+let localAnalysesRunning = 0;
+function wzmAnalyzeLocally(classify, callback, isCurrent) {
+    localAnalysisQueue.push({ classify, callback, isCurrent });
+    runLocalAnalyses();
+}
+function runLocalAnalyses() {
+    while (localAnalysesRunning < 2 && localAnalysisQueue.length) {
+        const { classify, callback, isCurrent } = localAnalysisQueue.shift();
+        if (!isCurrent())
+            continue;
+        localAnalysesRunning++;
+        classify().then(callback, () => callback(-1)).finally(() => {
+            localAnalysesRunning--;
+            runLocalAnalyses();
         });
     }
-    catch (err) {
-        callback(-1);
-    }
 }
-let showAll = false, extensionUrl = wzmGetURL(''), blankImg = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///////yH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==', urlBlankImg = 'url("' + blankImg + '")', eyeCSSUrl = 'url(' + extensionUrl + "eye.svg" + ')', undoCSSUrl = 'url(' + extensionUrl + "undo.png" + ')', tagList = ['IMG', 'DIV', 'SPAN', 'A', 'UL', 'LI', 'TD', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'I', 'STRONG', 'B', 'BIG', 'BUTTON', 'CENTER', 'SECTION', 'TABLE', 'FIGURE', 'ASIDE', 'HEADER', 'VIDEO', 'P', 'ARTICLE', 'PICTURE', 'BA-IMAGE'], tagListCSS = tagList.join(), iframes = [], contentLoaded = false, settings, quotesRegex = /['"]/g;
+async function classifyLocalImage(img) {
+    if (!img.complete || !img.naturalWidth || !img.naturalHeight)
+        return -1;
+    const canvas = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
+    const scale = Math.min(1, 320 / Math.max(img.naturalWidth, img.naturalHeight));
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context)
+        return -1;
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const request = { r: 'classifyLocalImage' };
+    try {
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+        request.base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    } catch (error) {
+        if (error.name !== 'SecurityError') throw error;
+        // A cross-origin photo may display normally while its pixels cannot
+        // be read in the page. The worker checks the site and image origin.
+        request.imageUrl = img.currentSrc || img.src;
+    }
+    return wzmLocalImageResult(request);
+}
+async function wzmLocalImageResult(request) {
+    const response = await wzmFilterSettings.call(wzmRuntime, 'sendMessage', request);
+    return response && response.ok && typeof response.containsPerson === 'boolean' ? Number(response.containsPerson) : -1;
+}
+let showAll = false;
+let contentLoaded = document.readyState !== 'loading';
+let settings;
+const eyeCSSUrl = 'url("' + wzmGetURL('eye.svg') + '")';
+const undoCSSUrl = 'url("' + wzmGetURL('undo.png') + '")';
+// Keep reveal permission in the isolated world, scoped to the element and
+// its selected resource. A recycled video in a feed must be revealed again.
+let wzmVideoFiltering = null;
+let wzmVideoPolicyReady = false;
+let wzmRevealedVideos = new WeakMap();
+
+let wzmVideoChannel;
+const wzmAttachedShadowRoots = new WeakMap();
+// The extension DOM API can expose browser-owned trees behind form and media
+// controls. Only HTML author shadow hosts can contain page media to filter.
+const authorShadowHosts = new Set([
+    'article', 'aside', 'blockquote', 'body', 'div', 'footer', 'h1', 'h2', 'h3',
+    'h4', 'h5', 'h6', 'header', 'main', 'nav', 'p', 'section', 'span'
+]);
+function pageShadowRoot(host) {
+    if (!(host instanceof HTMLElement) || (!authorShadowHosts.has(host.localName) && !host.localName.includes('-')))
+        return null;
+    return host.shadowRoot || wzmAttachedShadowRoots.get(host) ||
+        wzmFilterSettings.api.dom?.openOrClosedShadowRoot?.(host);
+}
+document.addEventListener('wzm-video-channel', function connect(event) {
+    if (!(event.relatedTarget instanceof DocumentFragment))
+        return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    document.removeEventListener('wzm-video-channel', connect, true);
+    wzmVideoChannel = event.relatedTarget;
+    wzmVideoChannel.addEventListener('stylesheet', () => {
+        if (window.wzmStylesChanged) window.wzmStylesChanged();
+    });
+    wzmVideoChannel.addEventListener('animation', event => {
+        let el = event.relatedTarget;
+        if (el) el.wzmHasWebAnimation = true;
+        if (window.wzmStylesChanged) window.wzmStylesChanged();
+    });
+    wzmVideoChannel.addEventListener('allowed', request => {
+        if (wzmVideoFiltering === false || wzmVideoRevealed(request.submitter))
+            request.preventDefault();
+    });
+    wzmVideoChannel.addEventListener('ready', request => {
+        if (wzmVideoPolicyReady)
+            request.preventDefault();
+    });
+    wzmVideoChannel.addEventListener('shadow', request => {
+        const root = request.submitter.getRootNode();
+        wzmAttachedShadowRoots.set(root.host, root);
+        root.host.dispatchEvent(new Event('wzm-shadow-attached', { bubbles: true, composed: true }));
+    });
+}, true);
+document.dispatchEvent(new Event('wzm-video-connect'));
+
+function wzmSetVideoFiltering(enabled, ready = true) {
+    if (wzmVideoFiltering === enabled && wzmVideoPolicyReady === ready)
+        return;
+    if (wzmVideoFiltering !== enabled)
+        wzmRevealedVideos = new WeakMap();
+    wzmVideoFiltering = enabled;
+    wzmVideoPolicyReady = ready;
+    if (wzmVideoChannel)
+        wzmVideoChannel.dispatchEvent(new Event('changed'));
+}
+function wzmVideoSource(video) {
+    const candidates = Array.from(video.children)
+        .filter(child => child.localName === 'source')
+        .map(source => [source.src, source.type, source.media]);
+    return JSON.stringify([video.src, video.poster, candidates]);
+}
+function wzmVideoRevealed(video) {
+    const consent = wzmRevealedVideos.get(video);
+    if (!consent)
+        return false;
+    if (consent.stream !== video.srcObject || consent.sources !== wzmVideoSource(video) ||
+        (consent.selected && video.currentSrc && consent.selected !== video.currentSrc)) {
+        wzmForgetVideo(video);
+        return false;
+    }
+    // currentSrc can be empty until the first resource selection completes.
+    if (!consent.selected)
+        consent.selected = video.currentSrc;
+    return true;
+}
+function wzmForgetVideo(video) {
+    if (wzmRevealedVideos.delete(video) && wzmVideoChannel)
+        wzmVideoChannel.dispatchEvent(new Event('rehide'));
+    if (!video.paused)
+        video.pause();
+}
+function wzmRevealVideo(video) {
+    if (wzmVideoFiltering) {
+        wzmRevealedVideos.set(video, {
+            stream: video.srcObject, sources: wzmVideoSource(video), selected: video.currentSrc
+        });
+    }
+    if (wzmVideoChannel)
+        wzmVideoChannel.dispatchEvent(new SubmitEvent('release', { submitter: video }));
+}
 function wzmApplyPatternAssetVars(doc) {
     if (!doc || !doc.documentElement || !doc.documentElement.style)
         return;
@@ -324,750 +225,217 @@ function wzmApplyPatternAssetVars(doc) {
 }
 //keep track of contentLoaded
 window.addEventListener('DOMContentLoaded', function () { contentLoaded = true; });
-//start by seeing if is active or is paused etc.
-let settingsResolved = false;
-let settingsApplied = false;
-function wzmRevealDocumentElement() {
-    if (document.documentElement)
-        AddClass(document.documentElement, 'wizmage-show-html');
-}
-let startupRevealFallback = setTimeout(wzmRevealDocumentElement, 2500);
-let settingsFallback = setTimeout(function () {
-    if (!settingsResolved && document.documentElement) {
-        wzmRevealDocumentElement();
-        applySettingsAndStart(wzmDefaultSettings());
-    }
-}, 1500);
-function wzmDefaultSettings() {
-    return {
-        paused: false,
-        noEye: false,
-        noPattern: false,
-        blackList: false,
-        closeOnClick: false,
-        maxSafe: 32,
-        alwaysBlock: false,
-        blockTarget: 'all'
-    };
-}
-function wzmLegacyUnwantedToBlockTarget(unwanted) {
-    let value = (unwanted || '').toLowerCase().trim();
-    if (!value)
-        return 'all';
-    if (value == 'women' || value == 'woman' || value == 'a woman' || value == 'female' || value == 'females')
-        return 'women';
-    if (value == 'men' || value == 'man' || value == 'a man' || value == 'male' || value == 'males')
-        return 'men';
-    if (value == 'people' || value == 'person' || value == 'a person' || value == 'crowd' || value == 'a crowd' || value == 'crowd of people')
-        return 'people';
-    return 'all';
-}
-function wzmNormalizeSettings(s) {
-    s = Object.assign(wzmDefaultSettings(), (s && typeof s === 'object') ? s : {});
-    if (!s.blockTarget)
-        s.blockTarget = wzmLegacyUnwantedToBlockTarget(s.unwanted);
-    if (['all', 'men', 'women', 'people'].indexOf(s.blockTarget) === -1)
-        s.blockTarget = 'all';
-    s.maxSafe = +s.maxSafe || 32;
-    if (s.maxSafe < 1 || s.maxSafe > 1000)
-        s.maxSafe = 32;
-    return s;
-}
-function wzmLocalDomain() {
-    return (typeof location !== 'undefined' && location.host) ? location.host.toLowerCase() : '';
-}
-function wzmUrlMatchesList(url, list) {
-    let lowerUrl = (url || '').toLowerCase();
-    for (let i = 0; i < list.length; i++) {
-        let entry = (list[i] || '').toLowerCase();
-        if (entry && lowerUrl.indexOf(entry) != -1)
-            return true;
-    }
-    return false;
-}
-function wzmDomainMatchesList(domain, list) {
-    domain = (domain || '').toLowerCase();
-    for (let i = 0; i < list.length; i++) {
-        let entry = (list[i] || '').toLowerCase();
-        if (entry && domain.indexOf(entry) !== -1)
-            return true;
-    }
-    return false;
-}
-function wzmGetEffectiveSettingsFromStorage(callback) {
-    wzmStorageGetLocal(['settings', 'urlList', 'allowSafeDomains'], function (data) {
-        let s = wzmNormalizeSettings(data && data.settings);
-        let urlList = (data && Array.isArray(data.urlList)) ? data.urlList : [];
-        let allowSafeDomains = (data && Array.isArray(data.allowSafeDomains)) ? data.allowSafeDomains : [];
-        let domain = wzmLocalDomain();
-        s.excluded = wzmUrlMatchesList(location.href, urlList);
-        s.allowSafeDomain = wzmDomainMatchesList(domain, allowSafeDomains);
-        s.pausedForTab = false;
-        s.excludedForTab = false;
-        if (callback)
-            callback(s);
-    });
-}
-function applySettingsAndStart(s) {
-    if (settingsApplied)
+// The document-start stylesheet and video guard stay active until policy is known.
+let settingsRequest = 0;
+let filteringActive;
+const pausedRootObserver = new MutationObserver(markPausedDocument);
+function markPausedDocument() {
+    let root = document.documentElement;
+    if (filteringActive !== false || !root)
         return;
-    settingsApplied = true;
-    settingsResolved = true;
-    clearTimeout(settingsFallback);
-    settings = wzmNormalizeSettings(s);
-    //if is active - go
-    if (settings
-        && ((!settings.blackList && !settings.excluded && !settings.excludedForTab)
-            || (settings.blackList && (settings.excluded || settings.excludedForTab)))
-        && !settings.paused && !settings.pausedForTab) {
-        //change icon
-        wzmSendMessage({ r: 'setColorIcon', toggle: true });
-        //do main window
-        if (wzmIsSafari)
-            DoSafariWin(window);
-        else
-            DoWin(window, contentLoaded);
+    if (!root.classList.contains('wizmage-show-html'))
+        root.classList.add('wizmage-show-html');
+    pausedRootObserver.observe(root, { attributes: true, attributeFilter: ['class'] });
+}
+function applyEffectiveSettings(next, videoPolicyReady = true) {
+    let active = wzmFilterSettings.isActive(next);
+    let changed = filteringActive !== active;
+    settings = next;
+    filteringActive = active;
+    showAll = !active;
+    wzmSetVideoFiltering(active, videoPolicyReady);
+    if (videoPolicyReady && window === top)
+        wzmSendMessage({ r: 'setColorIcon', toggle: active });
+    if (!active) {
+        if (changed && window.wzmStopFiltering)
+            window.wzmStopFiltering();
+        pausedRootObserver.observe(document, { childList: true });
+        markPausedDocument();
+        return;
     }
-    else {
-        if (!document.documentElement)
+    pausedRootObserver.disconnect();
+    if (window.wzmUpdateSettings)
+        window.wzmUpdateSettings(settings);
+    if (changed) {
+        if (document.documentElement)
+            document.documentElement.classList.remove('wizmage-show-html');
+        if (window.wzmRestart)
+            window.wzmRestart();
+        else if (document.contentType === 'image/svg+xml')
+            filterStandaloneSvg();
+        else
+            DoWin(window);
+    }
+}
+function RefreshSettings(done) {
+    const request = ++settingsRequest;
+    let resolved = false;
+    let workerFailed = false;
+    let fallbackRead;
+    function finish(next, ready) {
+        const current = request === settingsRequest;
+        if (current)
+            applyEffectiveSettings(next, ready);
+        if (done) {
+            done(current);
+            done = null;
+        }
+    }
+    async function fallback() {
+        if (!fallbackRead) {
+            fallbackRead = wzmFilterSettings.call(wzmFilterSettings.api.storage.local, 'get',
+                ['settings', 'urlList', 'allowSafeDomains']).catch(() => ({}));
+        }
+        const data = await fallbackRead;
+        if (resolved)
             return;
-        wzmRevealDocumentElement();
-        let observer = new MutationObserver(function (mutations) {
-            for (let i = 0; i < mutations.length; i++) {
-                let m = mutations[i];
-                if (m.type == 'attributes') {
-                    let el = m.target;
-                    if (el == document.documentElement && m.attributeName == 'class') {
-                        if (el.className.indexOf('wizmage-show-html') == -1)
-                            AddClass(el, 'wizmage-show-html');
-                    }
-                }
-                else if (m.addedNodes != null && m.addedNodes.length > 0) {
-                    for (let j = 0; j < m.addedNodes.length; j++) {
-                        let el = m.addedNodes[j];
-                        if (el == document.documentElement)
-                            AddClass(el, 'wizmage-show-html wizmage-running');
-                    }
-                }
-            }
-        });
-        observer.observe(document.documentElement, { attributes: true });
-        observer.observe(document, { subtree: true, childList: true });
+        // Only the worker knows a tab's temporary list entries. A frame also
+        // cannot infer the top-level site from its own URL.
+        let url;
+        try { url = top.location.href; } catch (err) { /* cross-origin frame */ }
+        const next = wzmFilterSettings.effective(data, {}, { url });
+        if (!next.paused && (!url || (next.blackList && !next.excluded))) {
+            next.blackList = false;
+            next.excluded = false;
+            next.allowSafeDomain = false;
+        }
+        // While awaiting a tab decision, keep the media covered and preserve
+        // startup play requests in case the worker reports an exemption.
+        finish(next, workerFailed || !wzmFilterSettings.isActive(next));
     }
-}
-function loadSettingsFromStorage() {
-    wzmGetEffectiveSettingsFromStorage(applySettingsAndStart);
-}
-if (!wzmRuntime || !wzmRuntime.sendMessage || wzmIsSafari) {
-    loadSettingsFromStorage();
-}
-else {
-    let responded = false;
-    wzmSendMessage({ r: 'getSettings' }, function (s) {
-        responded = true;
-        if (s && typeof s === 'object')
-            applySettingsAndStart(s);
-        else
-            loadSettingsFromStorage();
+    const timer = setTimeout(fallback, 800);
+    wzmSendMessage({ r: 'getSettings' }, next => {
+        clearTimeout(timer);
+        if (next && typeof next.paused === 'boolean' && typeof next.excludedForTab === 'boolean') {
+            resolved = true;
+            finish(next, true);
+        } else {
+            workerFailed = true;
+            fallback();
+        }
     });
-    setTimeout(function () {
-        if (!responded)
-            loadSettingsFromStorage();
-    }, 800);
 }
-//catch 'Show Images' option from browser actions
 wzmAddRuntimeListener(function (request, sender, sendResponse) {
-    if (request.r == 'showImages')
-        ShowImages();
-    else if (request.r == 'restart') {
-        let ok = false;
-        try {
-            ok = RestartImages();
-        } catch (err) { }
-        if (sendResponse)
-            sendResponse({ ok: !!ok });
-        return;
-    }
-    else if (request.r == 'refreshSettings') {
-        RefreshSettings(function (ok) {
-            if (sendResponse)
-                sendResponse({ ok: !!ok });
-        });
-        return true;
-    }
-    else if (request.r == 'allowSafeForDomain') {
-        let ok = false;
-        try {
-            if (window.wzmSetAllowSafeDomain) {
-                window.wzmSetAllowSafeDomain(!!request.toggle);
-                ok = true;
+    if (request.r === 'showImages') {
+        if (filteringActive && window.wzmRevealCurrentMedia)
+            window.wzmRevealCurrentMedia();
+        sendResponse({ ok: filteringActive === false || typeof window.wzmRevealCurrentMedia === 'function' });
+    } else if (request.r === 'refreshSettings' || request.r === 'restart') {
+        if (request.settings && typeof request.settings.excludedForTab === 'boolean' && request.topTabUrl) {
+            let currentUrl;
+            try { currentUrl = top.location.href; } catch (err) { /* cross-origin frame */ }
+            if (!currentUrl || currentUrl === request.topTabUrl) {
+                ++settingsRequest;
+                applyEffectiveSettings(request.settings);
+                sendResponse({ ok: true });
+                return;
             }
-        } catch (err) { }
-        if (sendResponse)
-            sendResponse({ ok: !!ok });
-        return;
+        }
+        RefreshSettings(ok => sendResponse({ ok }));
+        return true;
     }
 });
-function isImg(el) { return el.tagName == 'IMG'; }
-function ShowImages() {
-    if (showAll)
-        return;
-    showAll = true;
-    if (window == top)
-        wzmSendMessage({ r: 'setColorIcon', toggle: false });
-    if (window.wzmShowImages)
-        window.wzmShowImages();
-    else if (document.documentElement)
-        AddClass(document.documentElement, 'wizmage-show-html');
-    for (let i = 0, max = iframes.length; i < max; i++) {
-        let iframe = iframes[i];
-        try {
-            if (iframe.contentWindow && iframe.contentWindow.wzmShowImages)
-                iframe.contentWindow.wzmShowImages();
+window.addEventListener('pageshow', event => {
+    if (event.persisted)
+        RefreshSettings();
+});
+function isImg(el) { return el instanceof HTMLImageElement; }
+// Direct SVG navigations have no HTML body for the page scanner or its eye.
+function filterStandaloneSvg() {
+    let revealed = false, classificationKey, result, savedOpacity;
+    const observer = new MutationObserver(update);
+    function restoreOpacity(root) {
+        if (!savedOpacity) return;
+        if (root.style.opacity === '0' && root.style.getPropertyPriority('opacity') === 'important') {
+            if (savedOpacity.value)
+                root.style.setProperty('opacity', savedOpacity.value, savedOpacity.priority);
+            else
+                root.style.removeProperty('opacity');
         }
-        catch (err) { /*iframe may have been rewritten*/ }
+        savedOpacity = null;
     }
-}
-function RestartImages() {
-    if (window == top)
-        wzmSendMessage({ r: 'setColorIcon', toggle: true });
-    let restarted = false;
-    if (window.wzmRestart) {
-        window.wzmRestart();
-        restarted = true;
-    }
-    for (let i = 0, max = iframes.length; i < max; i++) {
-        let iframe = iframes[i];
-        try {
-            if (iframe.contentWindow && iframe.contentWindow.wzmRestart) {
-                iframe.contentWindow.wzmRestart();
-                restarted = true;
-            }
-        }
-        catch (err) { /*iframe may have been rewritten*/ }
-    }
-    return restarted;
-}
-function RefreshSettings(callback) {
-    let applySettings = function (s) {
-        if (!s || typeof s !== 'object') {
-            if (callback) callback(false);
+    function update() {
+        const root = document.documentElement;
+        if (!filteringActive) return;
+        if (!root) {
+            observer.observe(document, { childList: true });
             return;
         }
-        let updated = false;
-        settings = wzmNormalizeSettings(s);
-        if (window.wzmUpdateSettings) {
-            window.wzmUpdateSettings(settings);
-            updated = true;
-        }
-        for (let i = 0, max = iframes.length; i < max; i++) {
-            let iframe = iframes[i];
-            try {
-                if (iframe.contentWindow && iframe.contentWindow.wzmUpdateSettings) {
-                    iframe.contentWindow.wzmUpdateSettings(settings);
-                    updated = true;
+        observer.observe(root, { attributes: true, attributeFilter: ['style', 'width', 'height', 'class'] });
+        const rect = root.getBoundingClientRect();
+        const small = rect.width > 0 && rect.height > 0 && rect.width <= settings.maxSafe && rect.height <= settings.maxSafe;
+        const key = JSON.stringify([location.href, settings.blockTarget, settings.serverUrl]);
+        if (!small && !revealed && settings.blockTarget !== 'all' && key !== classificationKey) {
+            classificationKey = key;
+            result = undefined;
+            wzmAnalyzeImage(location.href, value => {
+                if (classificationKey === key && filteringActive) {
+                    result = value;
+                    update();
                 }
-            }
-            catch (err) { /*iframe may have been rewritten*/ }
-        }
-        if (callback) callback(updated);
-    };
-    if (!wzmRuntime || !wzmRuntime.sendMessage || wzmIsSafari) {
-        wzmGetEffectiveSettingsFromStorage(applySettings);
-        return;
-    }
-    let responded = false;
-    wzmSendMessage({ r: 'getSettings' }, function (s) {
-        responded = true;
-        if (s && typeof s === 'object')
-            applySettings(s);
-        else
-            wzmGetEffectiveSettingsFromStorage(applySettings);
-    });
-    setTimeout(function () {
-        if (!responded)
-            wzmGetEffectiveSettingsFromStorage(applySettings);
-    }, 400);
-}
-function DoSafariWin(win) {
-    let doc = win.document, localSettings = settings, started = false, stopped = false,
-        mutationObserver = null, visibilityObserver = null, queue = [], queueIndex = 0,
-        queueTimer = null, queued = new WeakSet(), observed = new WeakSet(),
-        tracked = new Set(), localAnalysisQueue = [], localAnalysisActive = 0,
-        eye = doc.createElement('div'), hoveredImage = null, hoverFrame = null,
-        pointerX = -1, pointerY = -1;
-
-    function ImageSource(img) {
-        return (img && (img.currentSrc || img.src) || '').trim();
-    }
-    function ClearQueue() {
-        if (queueTimer != null) {
-            clearTimeout(queueTimer);
-            queueTimer = null;
-        }
-        queue = [];
-        queueIndex = 0;
-        queued = new WeakSet();
-    }
-    function SetState(img, state) {
-        if (!img || !img.setAttribute)
-            return;
-        tracked.add(img);
-        if (state && !img.wzmSafariRevealed)
-            img.setAttribute('data-wzm-safari-state', state);
-        else
-            img.removeAttribute('data-wzm-safari-state');
-        if (img == hoveredImage)
-            UpdateEye();
-    }
-    function ResetImage(img) {
-        if (!img)
-            return;
-        img.wzmSafariCheckSrc = '';
-        img.wzmSafariLocalSrc = '';
-        img.wzmSafariResultSrc = '';
-        img.wzmSafariResult = null;
-        img.wzmSafariRevealed = false;
-        SetState(img, '');
-    }
-    function IsRevealable(img) {
-        if (!img || !img.isConnected)
-            return false;
-        let state = img.getAttribute('data-wzm-safari-state');
-        return img.wzmSafariRevealed || state == 'checking' || state == 'unchecked' || state == 'blocked';
-    }
-    function PositionEye() {
-        if (!hoveredImage || !hoveredImage.isConnected)
-            return;
-        let rect = hoveredImage.getBoundingClientRect();
-        eye.style.top = Math.max(0, rect.top) + 'px';
-        eye.style.left = Math.max(0, Math.min(doc.documentElement.clientWidth, rect.right) - 16) + 'px';
-    }
-    function HideEye(clearHovered) {
-        eye.style.display = 'none';
-        eye.setAttribute('aria-hidden', 'true');
-        if (clearHovered)
-            hoveredImage = null;
-    }
-    function UpdateEye() {
-        if (!hoveredImage || !IsRevealable(hoveredImage) || localSettings.noEye) {
-            HideEye(false);
-            return;
-        }
-        if (!eye.parentElement && doc.body)
-            doc.body.appendChild(eye);
-        let revealed = !!hoveredImage.wzmSafariRevealed;
-        eye.style.backgroundImage = revealed ? undoCSSUrl : eyeCSSUrl;
-        eye.setAttribute('aria-label', revealed ? 'Hide image again' : 'Show hidden image');
-        eye.setAttribute('title', revealed ? 'Hide image again' : 'Show hidden image');
-        eye.setAttribute('aria-hidden', 'false');
-        PositionEye();
-        eye.style.display = 'block';
-    }
-    function RevealImage(img) {
-        if (!img || !IsRevealable(img))
-            return;
-        img.wzmSafariRevealed = true;
-        img.removeAttribute('data-wzm-safari-state');
-        UpdateEye();
-    }
-    function RehideImage(img) {
-        if (!img || !img.wzmSafariRevealed)
-            return;
-        img.wzmSafariRevealed = false;
-        if (img.wzmSafariResultSrc == ImageSource(img))
-            SetState(img, StateForResult(img.wzmSafariResult));
-        else {
-            SetState(img, 'checking');
-            QueueImage(img);
-        }
-        UpdateEye();
-    }
-    function EventImage(target) {
-        return target && target.tagName == 'IMG' && tracked.has(target) ? target : null;
-    }
-    function ImageAtPoint(x, y, target) {
-        let direct = EventImage(target);
-        if (direct && IsRevealable(direct))
-            return direct;
-
-        // A page may place buttons, captions, or other controls above an image
-        // on hover. Search the rendered stack so those overlays do not make the
-        // underlying filtered image lose its reveal controls.
-        if (doc.elementsFromPoint) {
-            let stack = doc.elementsFromPoint(x, y);
-            for (let i = 0; i < stack.length; i++) {
-                let img = EventImage(stack[i]);
-                if (img && IsRevealable(img))
-                    return img;
-            }
-        }
-
-        // Some WebKit compositing layers omit obscured elements from the stack.
-        // Retain the current image while the pointer is still inside its bounds.
-        if (hoveredImage && IsRevealable(hoveredImage)) {
-            let rect = hoveredImage.getBoundingClientRect();
-            if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom)
-                return hoveredImage;
-        }
-        return null;
-    }
-    function UpdatePointerHover() {
-        hoverFrame = null;
-        if (stopped)
-            return;
-        let nextImage = ImageAtPoint(pointerX, pointerY, null);
-        if (nextImage == hoveredImage) {
-            if (nextImage)
-                UpdateEye();
-            return;
-        }
-        hoveredImage = nextImage;
-        if (hoveredImage)
-            UpdateEye();
-        else
-            HideEye(false);
-    }
-    function SchedulePointerHover() {
-        if (hoverFrame != null)
-            return;
-        hoverFrame = win.requestAnimationFrame(UpdatePointerHover);
-    }
-    function SafariMouseMove(e) {
-        pointerX = e.clientX;
-        pointerY = e.clientY;
-        let direct = EventImage(e.target);
-        if (direct && IsRevealable(direct)) {
-            hoveredImage = direct;
-            UpdateEye();
-        }
-        SchedulePointerHover();
-    }
-    function SafariKeyDown(e) {
-        if (!e.altKey)
-            return;
-        if (!hoveredImage)
-            hoveredImage = ImageAtPoint(pointerX, pointerY, e.target);
-        if (!hoveredImage)
-            return;
-        if ((e.code == 'KeyA' || e.keyCode == 65) && !hoveredImage.wzmSafariRevealed) {
-            e.preventDefault();
-            e.stopPropagation();
-            RevealImage(hoveredImage);
-            HideEye(false);
-        }
-        else if ((e.code == 'KeyZ' || e.keyCode == 90) && hoveredImage.wzmSafariRevealed) {
-            e.preventDefault();
-            e.stopPropagation();
-            RehideImage(hoveredImage);
-            HideEye(false);
-        }
-    }
-    function SafariScroll() {
-        SchedulePointerHover();
-    }
-    function SizeNeedsBlocking(width, height) {
-        let maxSafe = +localSettings.maxSafe || 32;
-        return (width == 0 || width > maxSafe) && (height == 0 || height > maxSafe);
-    }
-    function IsCandidate(img) {
-        if (!img || !img.isConnected)
-            return false;
-        let src = ImageSource(img);
-        if (!src || src == blankImg || /\.svg([?#].*)?$/i.test(src) || src.startsWith('data:image/svg+xml'))
-            return false;
-        // Ignore transparent/lazy placeholders. The load listener queues the
-        // real source later without observing page-owned src attributes.
-        if (src.startsWith('data:') && img.naturalWidth <= 2 && img.naturalHeight <= 2)
-            return false;
-        let width = img.width || img.naturalWidth || 0;
-        let height = img.height || img.naturalHeight || 0;
-        return SizeNeedsBlocking(width, height);
-    }
-    function ScheduleQueue() {
-        if (stopped || queueTimer != null || queueIndex >= queue.length)
-            return;
-        queueTimer = setTimeout(ProcessQueue, 16);
-    }
-    function QueueImage(img) {
-        if (!img || stopped || queued.has(img))
-            return;
-        queued.add(img);
-        queue.push(img);
-        ScheduleQueue();
-    }
-    function ProcessQueue() {
-        queueTimer = null;
-        if (stopped) {
-            ClearQueue();
-            return;
-        }
-        let startedAt = Date.now(), count = 0;
-        while (queueIndex < queue.length && count < 4 && Date.now() - startedAt < 4) {
-            let img = queue[queueIndex++];
-            queued.delete(img);
-            ProcessImage(img);
-            count++;
-        }
-        if (queueIndex >= queue.length) {
-            queue = [];
-            queueIndex = 0;
-        }
-        else {
-            ScheduleQueue();
-        }
-    }
-    function StateForResult(result) {
-        if (Number(result) === 1)
-            return 'blocked';
-        if (Number(result) === 0)
-            return localSettings.alwaysBlock && !localSettings.allowSafeDomain ? 'blocked' : '';
-        return 'unchecked';
-    }
-    function CompleteImage(img, src, result) {
-        if (stopped || !img || !img.isConnected || ImageSource(img) != src)
-            return;
-        img.wzmSafariCheckSrc = '';
-        img.wzmSafariLocalSrc = '';
-        img.wzmSafariResultSrc = src;
-        img.wzmSafariResult = Number(result);
-        SetState(img, StateForResult(result));
-    }
-    function PumpLocalAnalysis() {
-        while (!stopped && localAnalysisActive < 2 && localAnalysisQueue.length) {
-            let item = localAnalysisQueue.shift();
-            if (!item.img || !item.img.isConnected || ImageSource(item.img) != item.src)
-                continue;
-            localAnalysisActive++;
-            wzmAnalyzeImageLocally(item.img, function (result) {
-                localAnalysisActive--;
-                CompleteImage(item.img, item.src, result);
-                PumpLocalAnalysis();
             });
         }
-    }
-    function QueueLocalAnalysis(img, src) {
-        if (!img || img.wzmSafariLocalSrc == src)
-            return;
-        img.wzmSafariLocalSrc = src;
-        localAnalysisQueue.push({ img, src });
-        PumpLocalAnalysis();
-    }
-    function ProcessImage(img) {
-        if (stopped || !img || !img.isConnected)
-            return;
-        let src = ImageSource(img);
-        if (!IsCandidate(img)) {
-            if (img.wzmSafariResultSrc != src)
-                SetState(img, '');
-            return;
-        }
-        if (img.wzmSafariResultSrc == src) {
-            SetState(img, StateForResult(img.wzmSafariResult));
-            return;
-        }
-        if (img.wzmSafariCheckSrc == src)
-            return;
-        img.wzmSafariCheckSrc = src;
-        SetState(img, 'checking');
-        wzmAnalyzeImage(src, function (result) {
-            if (stopped || !img.isConnected || ImageSource(img) != src)
-                return;
-            if (Number(result) === -1) {
-                QueueLocalAnalysis(img, src);
-                return;
-            }
-            CompleteImage(img, src, result);
-        });
-    }
-    function ObserveImage(img) {
-        if (!img || stopped)
-            return;
-        if (!img.wzmSafariLoadListener) {
-            img.wzmSafariLoadListener = function () {
-                img.wzmSafariCheckSrc = '';
-                img.wzmSafariResultSrc = '';
-                img.wzmSafariRevealed = false;
-                QueueImage(img);
-            };
-            img.addEventListener('load', img.wzmSafariLoadListener);
-        }
-        tracked.add(img);
-        if (visibilityObserver && !observed.has(img)) {
-            observed.add(img);
-            visibilityObserver.observe(img);
-        }
-        else if (!visibilityObserver) {
-            QueueImage(img);
+        const safe = classificationKey === key && result === 0 && (!settings.alwaysBlock || settings.allowSafeDomain);
+        const visible = revealed || small || safe;
+        if (!root.classList.contains('wizmage-running'))
+            root.classList.add('wizmage-running');
+        root.classList.toggle('wizmage-show-html', !!visible);
+        if (visible) {
+            restoreOpacity(root);
+        } else if (!savedOpacity || root.style.opacity !== '0' || root.style.getPropertyPriority('opacity') !== 'important') {
+            savedOpacity = { value: root.style.opacity, priority: root.style.getPropertyPriority('opacity') };
+            root.style.setProperty('opacity', '0', 'important');
         }
     }
-    function ObserveTree(root) {
-        if (!root)
-            return;
-        if (root.tagName == 'IMG')
-            ObserveImage(root);
-        if (root.querySelectorAll) {
-            let images = root.querySelectorAll('img');
-            for (let i = 0; i < images.length; i++)
-                ObserveImage(images[i]);
-        }
-    }
-    function Disconnect() {
-        stopped = true;
-        ClearQueue();
-        localAnalysisQueue = [];
-        doc.removeEventListener('mousemove', SafariMouseMove, true);
-        doc.removeEventListener('keydown', SafariKeyDown, true);
-        win.removeEventListener('scroll', SafariScroll, true);
-        if (hoverFrame != null) {
-            win.cancelAnimationFrame(hoverFrame);
-            hoverFrame = null;
-        }
-        HideEye(true);
-        if (eye.parentElement)
-            eye.parentElement.removeChild(eye);
-        if (mutationObserver) {
-            mutationObserver.disconnect();
-            mutationObserver = null;
-        }
-        if (visibilityObserver) {
-            visibilityObserver.disconnect();
-            visibilityObserver = null;
-        }
-        observed = new WeakSet();
-        for (let img of tracked) {
-            if (!img)
-                continue;
-            img.wzmSafariRevealed = false;
-            SetState(img, '');
-            if (img.wzmSafariLoadListener) {
-                img.removeEventListener('load', img.wzmSafariLoadListener);
-                img.wzmSafariLoadListener = null;
-            }
-        }
-        tracked.clear();
-        RemoveClass(doc.documentElement, 'wizmage-running');
-        AddClass(doc.documentElement, 'wizmage-show-html');
-    }
-    function Start() {
-        if (started && !stopped)
-            return;
-        if (!doc.body || !doc.documentElement) {
-            win.addEventListener('DOMContentLoaded', Start, { once: true });
-            return;
-        }
-        started = true;
-        stopped = false;
-        wzmApplyPatternAssetVars(doc);
-        AddClass(doc.documentElement, 'wizmage-running wizmage-show-html');
-        eye.style.display = 'none';
-        eye.style.width = eye.style.height = '16px';
-        eye.style.position = 'fixed';
-        eye.style.zIndex = '100000000';
-        eye.style.cursor = 'pointer';
-        eye.style.padding = '0';
-        eye.style.margin = '0';
-        eye.style.opacity = '.5';
-        eye.style.backgroundRepeat = 'no-repeat';
-        eye.style.backgroundPosition = 'center';
-        eye.style.backgroundSize = 'contain';
-        eye.setAttribute('role', 'button');
-        eye.setAttribute('tabindex', '0');
-        eye.setAttribute('aria-hidden', 'true');
-        eye.onclick = function (e) {
-            if (!hoveredImage)
-                return;
-            e.preventDefault();
-            e.stopPropagation();
-            if (hoveredImage.wzmSafariRevealed)
-                RehideImage(hoveredImage);
-            else
-                RevealImage(hoveredImage);
-        };
-        eye.onkeydown = function (e) {
-            if (e.key != 'Enter' && e.key != ' ')
-                return;
-            e.preventDefault();
-            eye.click();
-        };
-        eye.onmouseleave = function (e) {
-            if (!hoveredImage || e.relatedTarget != hoveredImage)
-                HideEye(true);
-        };
-        doc.body.appendChild(eye);
-        doc.addEventListener('mousemove', SafariMouseMove, true);
-        doc.addEventListener('keydown', SafariKeyDown, true);
-        win.addEventListener('scroll', SafariScroll, true);
-        if (typeof IntersectionObserver !== 'undefined') {
-            visibilityObserver = new IntersectionObserver(function (entries) {
-                for (let entry of entries) {
-                    if (entry.isIntersecting)
-                        QueueImage(entry.target);
-                }
-            }, { root: null, rootMargin: '400px 0px', threshold: 0 });
-        }
-        mutationObserver = new MutationObserver(function (mutations) {
-            for (let mutation of mutations) {
-                if (mutation.type == 'attributes') {
-                    let el = mutation.target;
-                    if (el.tagName == 'IMG')
-                        QueueImage(el);
-                    else if (el.tagName == 'SOURCE' && el.parentElement && el.parentElement.tagName == 'PICTURE') {
-                        let img = el.parentElement.querySelector('img');
-                        if (img)
-                            QueueImage(img);
-                    }
-                    continue;
-                }
-                for (let node of mutation.addedNodes)
-                    ObserveTree(node);
-            }
-        });
-        // Dynamic pages commonly reuse an <img> and only replace src/srcset.
-        // Watching those two media attributes is substantially cheaper than
-        // observing page-owned class/style churn, while keeping filtering
-        // correct for virtualized and lazy-loaded galleries.
-        mutationObserver.observe(doc.body, {
-            subtree: true,
-            childList: true,
-            attributes: true,
-            attributeFilter: ['src', 'srcset']
-        });
-        ObserveTree(doc.body);
-    }
-    win.wzmShowImages = Disconnect;
-    win.wzmRestart = function () {
-        if (!stopped)
-            return false;
-        Start();
-        return true;
-    };
-    win.wzmUpdateSettings = function (next) {
-        if (!next || typeof next !== 'object')
-            return;
-        localSettings = wzmNormalizeSettings(next);
-        for (let img of tracked) {
-            if (!img || !img.isConnected)
-                continue;
-            ResetImage(img);
-            QueueImage(img);
+    window.wzmRevealCurrentMedia = () => { revealed = true; update(); };
+    window.wzmRestart = window.wzmUpdateSettings = update;
+    window.wzmStopFiltering = () => {
+        observer.disconnect();
+        revealed = false;
+        classificationKey = undefined;
+        if (document.documentElement) {
+            document.documentElement.classList.remove('wizmage-running');
+            restoreOpacity(document.documentElement);
         }
     };
-    Start();
+    window.addEventListener('resize', update);
+    window.addEventListener('keydown', event => {
+        if (!filteringActive || !event.isTrusted || !event.altKey)
+            return;
+        if (event.code === 'KeyA' || event.code === 'KeyZ') {
+            revealed = event.code === 'KeyA';
+            update();
+        }
+    });
+    update();
 }
-function DoWin(win, winContentLoaded) {
+function DoWin(win) {
     let _settings = settings, //DoWin is only called after settings is set
-    doc = win.document, observers = [], eye = doc.createElement('div'), mouseMoved = false, mouseEvent, mouseOverEl, elList = [], hasStarted = false,
-    lastTapShownEl, lastTapEyeEl, longPressMoveThreshold = 10, rehideTapWindow = 1000,
+    doc = win.document, observers = [], eye = doc.createElementNS('http://www.w3.org/1999/xhtml', 'button'), mouseMoved = false, mouseEvent, mouseOverEl, elList = [], hasStarted = false,
+    lastTapEyeEl, longPressMoveThreshold = 10, rehideTapWindow = 1000,
     allowSafeDomain = _settings.alwaysBlock ? !!_settings.allowSafeDomain : false,
     twoFingerTapState = 0, twoFingerTapPossible = false, twoFingerTapMoved = false, twoFingerStartX = 0, twoFingerStartY = 0,
     showSafeImagesForPage = (_settings.alwaysBlock && allowSafeDomain),
-    lifecycleRescanIX = 0, intervalsStarted = false,
-    backgroundScanQueue = [], backgroundScanIndex = 0, backgroundScanTimer = null,
-    backgroundScanQueued = new WeakSet(), backgroundObserved = new WeakSet(),
-    backgroundVisibilityObserver = null;
+    rescanFrame = null, pointerTimer, rectTimer,
+    imageDecisions = new WeakMap(), observedRoots = new WeakSet(), styledShadowRoots = new WeakSet();
+    const svgResults = new Map();
+    const stateTrees = new Set();
+    const keyframeMetadata = new Set(['offset', 'computedOffset', 'easing', 'composite']);
+    let resizeTargets = new WeakSet();
+    let styleRescanQueued = false;
+    const waitingForBody = new MutationObserver(Start);
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(entries => {
+        ScanElements(entries.map(entry => entry.target));
+    }) : null;
     //global show images
-    win.wzmShowImages = function () {
+    win.wzmRevealCurrentMedia = function () {
+        for (let el of elList) {
+            if (el.isConnected && el.wzmWizmaged)
+                ShowEl.call(el);
+        }
+    };
+    win.wzmStopFiltering = function () {
+        waitingForBody.disconnect();
         if (hasStarted) {
             doc.removeEventListener('keydown', DocKeyDown);
             doc.removeEventListener('mousemove', DocMouseMove);
@@ -1084,40 +452,37 @@ function DoWin(win, winContentLoaded) {
             }
             for (let i = 0, max = elList.length; i < max; i++)
                 ShowEl.call(elList[i]);
-            win.removeEventListener('DOMContentLoaded', Start);
             if (mouseOverEl) {
                 DoHover(mouseOverEl, false);
                 mouseOverEl = undefined;
             }
-            for (let i = 0, bodyChildren = doc.body.children; i < bodyChildren.length; i++) //for some reason, sometimes the eye is removed before
-                if (bodyChildren[i] == eye)
-                    doc.body.removeChild(eye);
+            eye.remove();
+            clearInterval(pointerTimer);
+            clearInterval(rectTimer);
+            if (rescanFrame !== null) {
+                win.cancelAnimationFrame(rescanFrame);
+                rescanFrame = null;
+            }
             for (let obs of observers)
                 obs.disconnect();
             observers.length = 0;
-            ClearBackgroundScanQueue();
-            if (backgroundVisibilityObserver) {
-                backgroundVisibilityObserver.disconnect();
-                backgroundVisibilityObserver = null;
-                backgroundObserved = new WeakSet();
-            }
+            if (resizeObserver) resizeObserver.disconnect();
+            resizeTargets = new WeakSet();
+            observedRoots = new WeakSet();
+            imageDecisions = new WeakMap();
+            win.removeEventListener('resize', RescanElements);
             RemoveClass(doc.documentElement, 'wizmage-running');
             hasStarted = false;
         }
-        else
-            AddClass(doc.documentElement, 'wizmage-show-html');
     };
     win.wzmRestart = function () {
         if (hasStarted)
             return;
         showAll = false;
-        if (!doc.body || !doc.head || !doc.documentElement)
-            return;
         for (let i = 0, max = elList.length; i < max; i++) {
             let el = elList[i];
             if (!el)
                 continue;
-            el.wzmAllowSrc = null;
             el.wzmChecking = false;
             el.wzmTapState = 0;
             el.wzmLastShownAt = 0;
@@ -1125,16 +490,10 @@ function DoWin(win, winContentLoaded) {
         }
         Start();
     };
-    //start, or register start
-    if (winContentLoaded || doc.readyState != 'loading')
-        Start();
-    else
-        win.addEventListener('DOMContentLoaded', Start);
     function DocKeyDown(e) {
+        if (!e.isTrusted) return;
         if (e.altKey && e.keyCode == 80 && !_settings.paused) { //ALT-p
-            _settings.paused = true;
-            wzmSendMessage({ r: 'pause', toggle: true });
-            ShowImages();
+            wzmSendMessage({ r: 'pause', toggle: true }, () => RefreshSettings());
         }
         else if (mouseOverEl && e.altKey) {
             if (e.keyCode == 65 && mouseOverEl.wzmWizmaged) { //ALT-a
@@ -1142,8 +501,7 @@ function DoWin(win, winContentLoaded) {
                 eye.style.display = 'none';
             }
             else if (e.keyCode == 90 && !mouseOverEl.wzmWizmaged) { //ALT-z
-                mouseOverEl.wzmAllowSrc = null;
-                DoElement.call(mouseOverEl);
+                RehideEl(mouseOverEl);
                 eye.style.display = 'none';
             }
         }
@@ -1181,24 +539,13 @@ function DoWin(win, winContentLoaded) {
     function ScheduleLifecycleRescan() {
         if (showAll || !hasStarted)
             return;
-        let thisRescanIX = ++lifecycleRescanIX;
-        for (let to of [0, 75, 250, 750, 1500]) {
-            setTimeout(function () {
-                if (thisRescanIX != lifecycleRescanIX)
-                    return;
-                RecoverLifecycleImages();
-            }, to);
+        if (rescanFrame === null) {
+            rescanFrame = win.requestAnimationFrame(() => {
+                rescanFrame = null;
+                RescanElements();
+                UpdateElRects();
+            });
         }
-    }
-    function RecoverLifecycleImages() {
-        if (showAll || !hasStarted || !doc.body || !doc.documentElement)
-            return;
-        AddClassOnce(doc.documentElement, 'wizmage-running');
-        wzmApplyPatternAssetVars(doc);
-        RehideBlockedElements();
-        RescanElements();
-        UpdateElRects();
-        AddClassOnce(doc.documentElement, 'wizmage-show-html');
     }
     //keep track of which image-element mouse if over
     function mouseEntered(e) {
@@ -1208,98 +555,244 @@ function DoWin(win, winContentLoaded) {
     function mouseLeft(e) {
         DoHover(this, false, e);
     }
-    //body can be either body, or a shadow root
-    function setupBody(body) {
-        let isShadow = body != doc.body;
-        if (isShadow) {
-            let linkEl = doc.createElement('link');
-            linkEl.rel = 'stylesheet';
-            linkEl.href = extensionUrl + 'css.css';
-            body.prepend(linkEl);
-            body.wzmShadowSetup = true;
+    function IsLocalStyleEvent(event, target) {
+        // SVG paint can be reused by drawings elsewhere in the document.
+        if (!(target instanceof HTMLElement)) return false;
+        if (event.type === 'transitionend') {
+            return event.propertyName === 'background-color' || event.propertyName === 'opacity' ||
+                (event.propertyName === 'color' && !target.querySelector('svg'));
         }
-        //do elements
-        DoElements(body, false);
-        //mutation observer
-        let observer = new MutationObserver(function (mutations) {
-            for (let i = 0; i < mutations.length; i++) {
-                let m = mutations[i], el = m.target;
-                if (m.type == 'attributes') {
-                    if (m.attributeName == 'class') {
-                        if (el == doc.documentElement) {
-                            //incase the website is messing with the <html> classes
-                            if (!HasClass(el, 'wizmage-show-html'))
-                                AddClass(el, 'wizmage-show-html');
-                            if (!HasClass(el, 'wizmage-running'))
-                                AddClass(el, 'wizmage-running');
-                        }
-                        let className = GetClassName(el), oldHasLazy = m.oldValue != null && m.oldValue.indexOf('lazy') > -1, newHasLazy = className.indexOf('lazy') > -1, oldHasImg = el.wzmWizmaged && m.oldValue != null && m.oldValue.indexOf('img') > -1, newHasImg = el.wzmWizmaged && className.indexOf('img') > -1, addedBG = (!m.oldValue || m.oldValue.indexOf('_bg') == -1) && className.indexOf('_bg') > -1;
-                        if (wzmIsSafari)
-                            continue;
-                        if (oldHasLazy != newHasLazy || (!oldHasImg && newHasImg) || addedBG)
-                            DoElements(el, true);
-                    }
-                    else if (m.attributeName == 'style') {
-                        let oldStyleUrl = ExtractCssUrl(m.oldValue || '');
-                        let newStyleUrl = ExtractCssUrl(el.getAttribute('style') || '');
-                        if (newStyleUrl && oldStyleUrl != newStyleUrl) {
-                            setTimeout(() => DoElement.call(el), 0); //for sites that change the class just after, like linkedin
-                        }
-                    }
-                    else if (m.attributeName == 'srcset' && el.tagName == 'SOURCE' && el.srcset && m.target.parentElement)
-                        DoElement.call(m.target.parentElement);
-                    else if ((m.attributeName == 'src' || m.attributeName == 'srcset' || m.attributeName == 'sizes') && isImg(el))
-                        setTimeout(() => DoElement.call(el), 0);
-                    else if (m.attributeName.indexOf('lazy') > -1)
-                        DoElements(el, true);
+        if (event.type !== 'animationiteration' || event.pseudoElement || target.firstElementChild || !target.getAnimations)
+            return false;
+
+        // A repeating scale-down animation already established its containing
+        // block at animationstart. Only the animated branch needs rechecking.
+        const [animation, otherAnimation] = target.getAnimations();
+        if (!animation || otherAnimation || animation.animationName !== event.animationName) return false;
+        const effect = animation.effect;
+        if (!effect?.getKeyframes || effect.composite !== 'replace') return false;
+        const frames = effect.getKeyframes();
+        if (frames[0]?.computedOffset !== 0 || frames[frames.length - 1].computedOffset !== 1 || !frames.every(frame =>
+                /^(linear|ease(?:-in|-out|-in-out)?)$/.test(frame.easing) && (frame.composite === 'auto' || frame.composite === 'replace') &&
+                /^scale\((?:0(?:\.\d+)?|1(?:\.0+)?)\)$/.test(frame.transform) &&
+                Object.keys(frame).every(property => property === 'transform' || keyframeMetadata.has(property))))
+            return false;
+        const style = win.getComputedStyle(target);
+        const [x, y] = style.transformOrigin.split(' ').map(parseFloat);
+        return (!style.anchorName || style.anchorName === 'none') &&
+            x >= 0 && y >= 0 && x <= target.offsetWidth && y <= target.offsetHeight;
+    }
+    //body can be either body, or a shadow root
+    function setupBody(root) {
+        if (observedRoots.has(root))
+            return;
+        observedRoots.add(root);
+        function ensureShadowStyles() {
+            if (!root.host) return false;
+            let link = root.querySelector('link[data-wzm-sheet]');
+            const added = !link;
+            if (!link) {
+                styledShadowRoots.delete(root);
+                link = doc.createElementNS('http://www.w3.org/1999/xhtml', 'link');
+                link.rel = 'stylesheet';
+                link.href = wzmGetURL('css.css');
+                link.setAttribute('data-wzm-sheet', '');
+                root.prepend(link);
+            }
+            if (link.sheet) styledShadowRoots.add(root);
+            return added;
+        }
+        ensureShadowStyles();
+        function handleStateChange(event) {
+            const target = event.target;
+            if (showAll || !target || target.nodeType !== 1 || target === eye)
+                return;
+            const related = event.relatedTarget;
+            // The corresponding mouseover checks both sides of a move within
+            // the same tree. Keep mouseout when the pointer is leaving it.
+            if (event.type === 'mouseout' && event.isTrusted && related && related !== eye &&
+                related.getRootNode() === target.getRootNode())
+                return;
+            // A hover/focus/checked selector can change siblings or descendants
+            // without a class or style mutation. Inspect the affected branch
+            // after the browser applies the pseudo-class and before it paints.
+            const local = IsLocalStyleEvent(event, target);
+            let branch = target;
+            if (!local && related && related.nodeType) {
+                while (branch.parentElement && !branch.parentElement.contains(related))
+                    branch = branch.parentElement;
+                branch = branch.parentElement || branch;
+            }
+            else if (!local && target.parentElement)
+                branch = target.parentElement;
+            if (!stateTrees.size) queueMicrotask(() => {
+                const elements = new Set();
+                const wholeDocument = stateTrees.has(doc.documentElement) || stateTrees.has(doc.body);
+                if (!showAll && !wholeDocument) CollectTrees(stateTrees, elements);
+                stateTrees.clear();
+                if (wholeDocument) RescanElements();
+                else ScanElements(elements);
+            });
+            stateTrees.add(branch);
+            if (!local) ScheduleLifecycleRescan();
+        }
+        const stateEvents = ['mouseover', 'mouseout', 'focusin', 'focusout', 'pointerdown', 'pointerup',
+            'input', 'change', 'toggle', 'animationstart', 'animationiteration', 'animationend', 'transitionend'];
+        for (const event of stateEvents)
+            root.addEventListener(event, handleStateChange, true);
+        function handleLoad(event) {
+            if (event.target.matches && event.target.matches('link[data-wzm-sheet]')) {
+                styledShadowRoots.add(root);
+                DoElements(root, false);
+            }
+            else if (isImg(event.target))
+                ImageLoaded(event.target);
+            else if (event.target.matches && event.target.matches('link[rel~="stylesheet"]:not([data-wzm-sheet])'))
+                RescanElements();
+        }
+        function handleShadow(event) {
+            let host = event.composedPath()[0];
+            let shadow = pageShadowRoot(host);
+            if (shadow && shadow.host === host && !observedRoots.has(shadow)) {
+                setupBody(shadow);
+                DoElements(shadow, false);
+            }
+        }
+        root.addEventListener('load', handleLoad, true);
+        root.addEventListener('wzm-shadow-attached', handleShadow, true);
+        let observer = new MutationObserver(mutations => {
+            if (showAll)
+                return;
+            let trees = new Set(), elements = new Set(), stylesheetChanged = false, definitionsChanged = false;
+            if (root === doc && doc.documentElement) {
+                AddClassOnce(doc.documentElement, 'wizmage-running');
+                AddClassOnce(doc.documentElement, 'wizmage-show-html');
+            }
+            for (let m of mutations) {
+                let target = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+                if (!target && m.type === 'childList') {
+                    if (ensureShadowStyles()) trees.add(root);
+                    for (let node of m.addedNodes)
+                        if (node.nodeType === 1) trees.add(node);
+                    continue;
                 }
-                else if (m.addedNodes != null && m.addedNodes.length > 0) {
-                    for (let j = 0; j < m.addedNodes.length; j++) {
-                        let el = m.addedNodes[j];
-                        if (!el.tagName) //eg text nodes
-                            continue;
-                        if (el.tagName == 'IFRAME')
-                            DoIframe(el);
-                        else if (el == doc.documentElement)
-                            AddClass(el, 'wizmage-show-html wizmage-running');
-                        else if (el.tagName == 'SOURCE') {
-                            if (!showAll)
-                                DoImgSrc(el, true);
-                        }
-                        else
-                            DoElements(el, true);
+                if (!target || target === eye)
+                    continue;
+                if (target.localName === 'style') {
+                    stylesheetChanged = true;
+                    continue;
+                }
+                if (m.type === 'attributes') {
+                    let name = m.attributeName;
+                    if (name.startsWith('data-wzm-')) {
+                        // Every state uses the same covering rule. On extension
+                        // updates Safari can inject a new script into a live tab.
+                        // Repair a removed mask without fighting the other
+                        // observer over its classification label before paint.
+                        if (name === 'data-wzm-image-state' && target.wzmWizmaged && !target.hasAttribute(name))
+                            elements.add(target);
+                        continue;
                     }
+                    if (name === 'class' && PageClasses(m.oldValue) === PageClasses(target.getAttribute('class')))
+                        continue;
+                    if (name === 'style' && target.wzmLastStyle === target.getAttribute('style'))
+                        continue;
+                    if (target.localName === 'source')
+                        CollectSourceOwner(target.parentElement, elements);
+                    else
+                        trees.add(target);
+                }
+                else if (m.type === 'childList') {
+                    CollectSourceOwner(target, elements);
+                    for (let node of [...m.addedNodes, ...m.removedNodes]) {
+                        if (node.nodeType !== 1)
+                            continue;
+                        if (node.matches('style,link[rel~="stylesheet"]:not([data-wzm-sheet])'))
+                            stylesheetChanged = true;
+                        if (node.isConnected)
+                            trees.add(node);
+                    }
+                }
+                let svg = target.closest('svg');
+                if ((svg && (target.closest('defs,symbol,svg [id],svg[id]') || m.attributeName === 'id')) ||
+                    (m.type === 'childList' && [...m.addedNodes, ...m.removedNodes].some(node =>
+                        node.nodeType === 1 && (node.matches('symbol,defs,svg[id],svg [id]') ||
+                            node.querySelector('symbol,svg[id],svg [id]')))))
+                    definitionsChanged = true;
+                if (svg) {
+                    while (svg.ownerSVGElement) svg = svg.ownerSVGElement;
+                    svg.wzmDrawingRevision = (svg.wzmDrawingRevision || 0) + 1;
+                    elements.add(svg);
                 }
             }
+            if (definitionsChanged) {
+                for (const use of root.querySelectorAll('svg use')) {
+                    let drawing = use.ownerSVGElement;
+                    while (drawing && drawing.ownerSVGElement) drawing = drawing.ownerSVGElement;
+                    if (drawing) elements.add(drawing);
+                }
+            }
+            if (stylesheetChanged)
+                RescanElements();
+            else {
+                // Sibling combinators and :has() can affect a distant image. Coalesce
+                // those wider checks before paint while masking direct changes now.
+                if (trees.size || elements.size) ScheduleLifecycleRescan();
+                CollectTrees(trees, elements);
+                ScanElements(elements);
+            }
         });
-        observer.observe(isShadow ? body : doc, {
-            subtree: true,
-            childList: true,
-            attributes: true,
-            attributeOldValue: true,
-            attributeFilter: ['class', 'style', 'src', 'srcset', 'sizes', 'loading', 'data-src', 'data-srcset', 'lazy-src', 'lazy-srcset']
-        });
-        observers.push(observer);
+        observer.observe(root, { subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true });
+        observers.push({ disconnect() {
+            observer.disconnect();
+            for (const event of stateEvents)
+                root.removeEventListener(event, handleStateChange, true);
+            root.removeEventListener('load', handleLoad, true);
+            root.removeEventListener('wzm-shadow-attached', handleShadow, true);
+        } });
     }
-    //process all elements with background-image, and observe mutations for new ones
-    function IsStandaloneMediaDocument() {
-        if (win != top || !doc.body || doc.body.children.length != 1)
-            return false;
-        let only = doc.body.children[0];
-        return only && /^(IMG|VIDEO|PICTURE|OBJECT|EMBED)$/.test(only.tagName) && !only.children.length;
+    function PageClasses(value) {
+        return (value || '').split(/\s+/).filter(name => name && !name.startsWith('wizmage-')).join(' ');
     }
-    function Start() {
-        if (hasStarted)
-            return;
-        //when viewing an image (not a webpage). iFrames, or pdfs may not have body/head
-        if (!doc.body || !doc.head || !doc.documentElement || IsStandaloneMediaDocument()) {
-            ShowImages();
+    function CollectSourceOwner(parent, elements) {
+        if (parent && parent.localName === 'picture') {
+            let img = parent.querySelector('img');
+            if (img) elements.add(img);
+        }
+        if (parent && parent.localName === 'video')
+            elements.add(parent);
+    }
+    function ImageLoaded(img) {
+        const decision = imageDecisions.get(img);
+        if (!decision || !img.wzmWizmaged || !img.hasAttribute('data-wzm-image-state') ||
+            !img.complete || !img.currentSrc || img.currentSrc !== decision.image.primary) {
+            ScanElements([img]);
             return;
         }
+        // A masked image with the same source only needs to finish classification.
+        // ResizeObserver handles any size change from the newly loaded image.
+        if (decision.image.pending) {
+            decision.image.pending = false;
+            if (decision.result === null)
+                AnalyzeSources(img, decision);
+        }
+    }
+    //process all elements with background-image, and observe mutations for new ones
+    function Start() {
+        if (hasStarted || showAll)
+            return;
+        if (!doc.body || !doc.documentElement) {
+            waitingForBody.observe(doc, { childList: true, subtree: true });
+            return;
+        }
+        waitingForBody.disconnect();
         wzmApplyPatternAssetVars(doc);
-        // The stylesheet masks media until the first synchronous scan has applied blockers.
-        AddClassOnce(doc.documentElement, 'wizmage-running');
-        //create eye
+        // Read the page's own styles during the scan. The browser paints after
+        // this task, once the individual masks have been applied.
+        AddClass(doc.documentElement, 'wizmage-show-html wizmage-running');
+        // Reveal control, also used as the touch target indicator.
+        eye.type = 'button';
+        eye.style.border = '0';
         eye.style.display = 'none';
         eye.style.width = eye.style.height = '16px';
         eye.style.position = wzmIsIOS ? 'absolute' : 'fixed';
@@ -1311,32 +804,14 @@ function DoWin(win, winContentLoaded) {
         doc.body.appendChild(eye);
         if (wzmIsIOS)
             eye.style.pointerEvents = 'none';
-        //create temporary div, to eager load background img light for noEye to avoid flicker
-        if (_settings.noEye) {
-            for (let i = 0; i < 8; i++) {
-                let div = doc.createElement('div');
-                div.style.opacity = div.style.width = div.style.height = '0';
-                div.className = 'wizmage-pattern-bg-img wizmage-cls wizmage-light wizmage-shade-' + i;
-                doc.body.appendChild(div);
-            }
-        }
         //observer/loop elements
-        setupBody(doc.body);
+        setupBody(doc);
+        DoElements(doc, false);
+        win.addEventListener('resize', RescanElements);
         UpdateAllowSafeForPage();
         AddClassOnce(doc.documentElement, 'wizmage-show-html');
-        //CheckMousePosition every so often
-        if (!intervalsStarted) {
-            intervalsStarted = true;
-            setInterval(CheckMousePosition, 250);
-            setInterval(UpdateElRects, 3000);
-        }
-        for (let to of [500, 3000]) {
-            setTimeout(function () {
-                UpdateElRects();
-                if (!wzmIsSafari)
-                    RescanElements();
-            }, to);
-        }
+        pointerTimer = setInterval(CheckMousePosition, 250);
+        rectTimer = setInterval(UpdateElRects, 3000);
         //ALT-a, ALT-z
         doc.addEventListener('keydown', DocKeyDown);
         //notice when mouse has moved (skip on iOS to avoid hover flicker)
@@ -1353,190 +828,71 @@ function DoWin(win, winContentLoaded) {
         win.addEventListener('focus', WindowFocus);
         win.addEventListener('load', WindowLoad);
         win.addEventListener('pageshow', WindowPageShow);
-        //empty iframes
-        let iframes = doc.getElementsByTagName('iframe');
-        for (let i = 0, max = iframes.length; i < max; i++) {
-            DoIframe(iframes[i]);
-        }
         hasStarted = true;
     }
-    win.wzmSetAllowSafeDomain = function (toggle) {
-        if (!_settings.alwaysBlock)
+    win.wzmStylesChanged = function () {
+        if (styleRescanQueued || showAll || !hasStarted)
             return;
-        allowSafeDomain = !!toggle;
-        UpdateAllowSafeForPage();
+        styleRescanQueued = true;
+        queueMicrotask(() => { if (styleRescanQueued) RescanElements(); });
     };
     win.wzmUpdateSettings = function (next) {
-        if (!next || typeof next !== 'object')
-            return;
-        let oldBlockTarget = _settings.blockTarget;
-        let oldMaxSafe = _settings.maxSafe;
-        let oldAlwaysBlock = !!_settings.alwaysBlock;
-        _settings = wzmNormalizeSettings(next);
-        allowSafeDomain = _settings.alwaysBlock ? !!_settings.allowSafeDomain : false;
-        if (oldBlockTarget !== _settings.blockTarget || oldMaxSafe !== _settings.maxSafe || oldAlwaysBlock !== !!_settings.alwaysBlock) {
-            ReprocessBlockedImages();
+        let previous = _settings;
+        _settings = wzmFilterSettings.normalize(next);
+        allowSafeDomain = !!_settings.allowSafeDomain;
+        if (previous.alwaysBlock !== _settings.alwaysBlock || previous.allowSafeDomain !== _settings.allowSafeDomain)
+            showSafeImagesForPage = _settings.alwaysBlock && allowSafeDomain;
+        if (eye && _settings.noEye) eye.style.display = 'none';
+        const reclassify = previous.blockTarget !== _settings.blockTarget || previous.maxSafe !== _settings.maxSafe ||
+            previous.alwaysBlock !== _settings.alwaysBlock || previous.serverUrl !== _settings.serverUrl;
+        if (reclassify)
+            imageDecisions = new WeakMap();
+        if (reclassify || previous.noPattern !== _settings.noPattern || previous.allowSafeDomain !== _settings.allowSafeDomain)
             RescanElements();
-        }
-        UpdateAllowSafeForPage();
     };
-    function ReprocessBlockedImages() {
-        if (showAll || !elList.length)
-            return;
-        let copy = elList.slice();
-        for (let el of copy) {
-            if (!el || !el.wzmBeenBlocked)
-                continue;
-            el.wzmLastCheckedSrc = null;
-            el.wzmNaturalSafeSrc = null;
-            el.wzmNaturalCheckingSrc = null;
-            el.wzmForceBgBlockSrc = null;
-            el.wzmChecking = false;
-            el.wzmBad = false;
-            el.wzmUnchecked = true;
-            el.wzmAlwaysBlock = false;
-            ShowEl.call(el);
-            el.wzmAllowSrc = null;
-            DoElement.call(el);
-        }
-    }
     function RescanElements() {
-        if (showAll || !hasStarted || !doc.body)
+        styleRescanQueued = false;
+        if (showAll || !hasStarted)
             return;
-        DoElements(doc.body, false);
-    }
-    function IsMediaElement(el) {
-        return !!el && /^(IMG|PICTURE|VIDEO)$/.test(el.tagName);
-    }
-    function ClearBackgroundScanQueue() {
-        if (backgroundScanTimer != null) {
-            clearTimeout(backgroundScanTimer);
-            backgroundScanTimer = null;
+        if (rescanFrame !== null) {
+            win.cancelAnimationFrame(rescanFrame);
+            rescanFrame = null;
         }
-        backgroundScanQueue = [];
-        backgroundScanIndex = 0;
-        backgroundScanQueued = new WeakSet();
+        DoElements(doc.documentElement, true);
     }
-    function ScheduleBackgroundScan() {
-        if (showAll || backgroundScanTimer != null || backgroundScanIndex >= backgroundScanQueue.length)
-            return;
-        // Leave a rendering opportunity between batches. A chain of zero-delay
-        // timers still starves WebKit on large, frequently changing pages.
-        backgroundScanTimer = setTimeout(ProcessBackgroundScanQueue, 16);
+    function DoElements(root, includeRoot) {
+        const elements = new Set();
+        CollectElements(root, includeRoot, elements);
+        ScanElements(elements);
     }
-    function QueueBackgroundElement(el) {
-        if (!el || showAll || backgroundScanQueued.has(el))
-            return;
-        backgroundScanQueued.add(el);
-        backgroundScanQueue.push(el);
-        ScheduleBackgroundScan();
-    }
-    function ProcessBackgroundScanQueue() {
-        backgroundScanTimer = null;
-        if (showAll) {
-            ClearBackgroundScanQueue();
-            return;
-        }
-        let startedAt = Date.now(), processed = 0;
-        while (backgroundScanIndex < backgroundScanQueue.length && processed < 12 && Date.now() - startedAt < 4) {
-            let el = backgroundScanQueue[backgroundScanIndex++];
-            backgroundScanQueued.delete(el);
-            if (el && el.isConnected)
-                DoElement.call(el);
-            processed++;
-        }
-        if (backgroundScanIndex >= backgroundScanQueue.length) {
-            backgroundScanQueue = [];
-            backgroundScanIndex = 0;
-        }
-        else {
-            ScheduleBackgroundScan();
+    function CollectTrees(trees, elements) {
+        for (const root of trees) {
+            let ancestor = root.parentNode;
+            while (ancestor && !trees.has(ancestor)) ancestor = ancestor.parentNode;
+            if (!ancestor) CollectElements(root, true, elements);
         }
     }
-    function EnsureBackgroundVisibilityObserver() {
-        if (backgroundVisibilityObserver || typeof IntersectionObserver === 'undefined')
-            return backgroundVisibilityObserver;
-        backgroundVisibilityObserver = new IntersectionObserver(function (entries) {
-            for (let entry of entries) {
-                if (!entry.isIntersecting)
-                    continue;
-                let el = entry.target;
-                backgroundVisibilityObserver.unobserve(el);
-                backgroundObserved.delete(el);
-                QueueBackgroundElement(el);
-            }
-        }, { root: null, rootMargin: '600px 0px', threshold: 0 });
-        return backgroundVisibilityObserver;
+    function CollectElements(root, includeRoot, elements) {
+        if (!root || !root.querySelectorAll)
+            return;
+        if (includeRoot && root.nodeType === 1)
+            CollectElement(root, elements);
+        for (let el of root.querySelectorAll('*'))
+            CollectElement(el, elements);
     }
-    function ObserveBackgroundElement(el) {
-        if (!el || showAll)
+    function CollectElement(el, elements) {
+        if (el === eye || !el.isConnected || /^(head|meta|link|script|style|title|source|track|noscript|template)$/.test(el.localName))
             return;
-        // Inline backgrounds are cheap to identify without a style/layout flush.
-        // Process them even when offscreen; defer computed-style discovery until
-        // an element is near the viewport.
-        if (ExtractCssUrl(el.getAttribute && el.getAttribute('style') || '')) {
-            QueueBackgroundElement(el);
-            return;
+        let shadow = pageShadowRoot(el);
+        if (shadow) {
+            setupBody(shadow);
+            CollectElements(shadow, false, elements);
         }
-        let observer = EnsureBackgroundVisibilityObserver();
-        if (!observer) {
-            QueueBackgroundElement(el);
-            return;
-        }
-        if (!backgroundObserved.has(el)) {
-            backgroundObserved.add(el);
-            observer.observe(el);
-        }
-    }
-    function ProcessElement(el) {
-        if (IsMediaElement(el))
-            DoElement.call(el);
-        else {
-            if (el.shadowRoot && !el.shadowRoot.wzmShadowSetup)
-                setupBody(el.shadowRoot);
-            ObserveBackgroundElement(el);
-        }
-    }
-    function DoElements(el, includeEl) {
-        if (!el || !el.querySelectorAll)
-            return;
-        // WebKit's computed-style walk for every generic element can monopolize
-        // the main thread on virtualized feeds. Safari still filters real media;
-        // CSS-background discovery stays enabled in browsers where it is cheap.
-        if (includeEl && tagList.indexOf(el.tagName) > -1 && (!wzmIsSafari || IsMediaElement(el)))
-            ProcessElement(el);
-        let all = el.querySelectorAll(wzmIsSafari ? 'IMG,PICTURE,VIDEO' : tagListCSS);
-        for (let i = 0, max = all.length; i < max; i++)
-            ProcessElement(all[i]);
-    }
-    function DoIframe(iframe) {
-        if ((iframe.src && iframe.src != "about:blank" && iframe.src.substr(0, 11) != 'javascript:') || !iframe.contentWindow)
-            return;
-        let _win = iframe.contentWindow;
-        let pollNum = 0, pollID = setInterval(function () {
-            try {
-                var _doc = _win.document;
-            } //may cause access error, if is from other domain
-            catch (err) {
-                clearInterval(pollID);
-                return;
-            }
-            if (_doc && _doc.body) {
-                clearInterval(pollID);
-                if (_doc.head) {
-                    let linkEl = _doc.createElement('link');
-                    linkEl.rel = 'stylesheet';
-                    linkEl.href = extensionUrl + 'css.css';
-                    _doc.head.appendChild(linkEl);
-                    iframes.push(iframe);
-                    DoWin(_win, true);
-                }
-            }
-            if (++pollNum == 500)
-                clearInterval(pollID);
-        }, 10);
+        if (el.namespaceURI !== 'http://www.w3.org/2000/svg' || (el.localName === 'svg' && !el.ownerSVGElement))
+            elements.add(el);
     }
     function DocTouchStart(e) {
+        if (!e.isTrusted) return;
         if (!wzmIsIOS)
             return;
         if (e.touches && e.touches.length >= 3) {
@@ -1574,6 +930,7 @@ function DoWin(win, winContentLoaded) {
             twoFingerTapMoved = true;
     }
     function DocTouchEnd(e) {
+        if (!e.isTrusted) return;
         if (!twoFingerTapPossible)
             return;
         if (e.touches && e.touches.length > 0)
@@ -1599,394 +956,326 @@ function DoWin(win, winContentLoaded) {
         twoFingerTapPossible = false;
         twoFingerTapMoved = false;
     }
-    function IsSafeRenderedSize(width, height) {
-        return width > 0 && height > 0 && (width <= _settings.maxSafe || height <= _settings.maxSafe);
-    }
-    function SizeNeedsBlocking(width, height) {
-        return (width == 0 || width > _settings.maxSafe) && (height == 0 || height > _settings.maxSafe);
-    }
-    function GetAttr(el, name) {
-        return el && el.getAttribute ? (el.getAttribute(name) || '') : '';
-    }
-    function GetProfileImageClues(el, imgUrl) {
-        let parts = [imgUrl || ''], node = el;
-        for (let i = 0; node && node != doc.body && node != doc.documentElement && i < 5; i++, node = node.parentElement) {
-            parts.push(
-                node.tagName || '',
-                node.id || '',
-                GetClassName(node),
-                GetAttr(node, 'alt'),
-                GetAttr(node, 'title'),
-                GetAttr(node, 'aria-label'),
-                GetAttr(node, 'role'),
-                GetAttr(node, 'data-testid'),
-                GetAttr(node, 'data-test'),
-                GetAttr(node, 'data-locator'),
-                GetAttr(node, 'src')
-            );
-        }
-        return parts.join(' ');
-    }
-    function IsLikelyProfileImage(el, imgUrl) {
-        let clues = GetProfileImageClues(el, imgUrl).toLowerCase();
-        return /\b(avatar|profile|portrait|headshot|recruiter|assistant|agent|chatbot|chatbox)\b|ai[\s_-]*recruit/.test(clues);
-    }
-    function IsLikelyPageChromeRegion(el, clues) {
-        if (!el || !el.closest || el == doc.body || el == doc.documentElement)
-            return false;
-        if (el.closest('header,nav,[role="banner"],[role="navigation"],.header,.site-header,.app-header,.navbar,.nav-bar,.topbar,.toolbar,.menu,.main-menu,.mobile-menu,.drawer,.offcanvas'))
-            return true;
-        return /\b(header|site-header|app-header|navbar|nav-bar|navigation|menubar|menu|main-menu|mobile-menu|drawer|offcanvas|topbar|toolbar|masthead)\b/.test(clues || '');
-    }
-    function GetElementText(el) {
-        if (!el)
-            return '';
-        return ((el.innerText || el.textContent || '') + '').replace(/\s+/g, ' ').trim().toLowerCase();
-    }
-    function IsLikelyStructuralPageChrome(el, clues) {
-        if (!IsLikelyPageChromeRegion(el, clues))
-            return false;
-        let text = GetElementText(el);
-        if (/\b(dashboard|my apps|results|files|partner marketplace|marketplace|support|activate kit|shop all kits|sign out|manage account)\b/.test(text))
-            return true;
-        if (!el.querySelectorAll)
-            return false;
-        return el.querySelectorAll('a,button,[role="button"],[role="menuitem"],[role="link"],[aria-haspopup]').length >= 2;
-    }
-    function IsLikelyPageChromeImage(el, imgUrl, width, height) {
-        if (!el || IsLikelyProfileImage(el, imgUrl))
-            return false;
-        let clues = GetProfileImageClues(el, imgUrl).toLowerCase();
-        if (IsLikelyStructuralPageChrome(el, clues))
-            return true;
-        if (/\b(logo|logotype|wordmark|brand|site-logo|navbar-brand|header-logo|app-logo)\b/.test(clues))
-            return true;
-        let boundedUiAsset = width > 0 && height > 0 && width <= 360 && height <= 120;
-        if (boundedUiAsset && /\b(icon|sprite|glyph|symbol)\b/.test(clues))
-            return true;
-        if (!boundedUiAsset)
-            return false;
-        return IsLikelyPageChromeRegion(el, clues);
-    }
-    function ImageNeedsBlocking(el, width, height, imgUrl) {
-        if (IsLikelyPageChromeImage(el, imgUrl, width, height))
-            return false;
-        return SizeNeedsBlocking(width, height) || IsLikelyProfileImage(el, imgUrl);
-    }
-    function CssLengthToPx(value, base) {
-        value = (value || '').trim().toLowerCase();
-        if (!value || value == 'auto' || value == 'cover' || value == 'contain')
-            return null;
-        let num = parseFloat(value);
-        if (!isFinite(num) || num <= 0)
-            return null;
-        if (value.endsWith('%'))
-            return base > 0 ? base * num / 100 : null;
-        if (value.endsWith('px') || /^[\d.]+$/.test(value))
-            return num;
-        return null;
-    }
-    function IsSafeBackgroundSize(compStyle, width, height) {
-        let backgroundSize = (compStyle.backgroundSize || '').split(',')[0].trim();
-        if (!backgroundSize)
-            return false;
-        let parts = backgroundSize.split(/\s+/);
-        let bgWidth = CssLengthToPx(parts[0], width);
-        let bgHeight = parts.length > 1 ? CssLengthToPx(parts[1], height) : null;
-        return (bgWidth != null && bgWidth <= _settings.maxSafe) || (bgHeight != null && bgHeight <= _settings.maxSafe);
-    }
-    function ExtractCssUrl(value) {
-        let match = /\burl\(\s*(['"]?)(.*?)\1\s*\)/.exec(value || '');
-        return match ? match[2].trim() : '';
-    }
-    function ResolveImageUrl(url) {
-        if (!url)
-            return '';
-        if (url.startsWith('http') || url.startsWith('data:'))
-            return url;
-        try {
-            return new URL(url, win.location.href).href;
-        } catch (err) {
-            return url;
+    function AddCssUrls(value, urls) {
+        if (!value || !value.includes('url('))
+            return;
+        for (let match of value.matchAll(/url\(\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)'|([^)]*?))\s*\)/gi)) {
+            let url = (match[1] || match[2] || match[3] || '').replace(/\\(["'\\])/g, '$1');
+            if (url)
+                urls.add(url);
         }
     }
-    function GetStyleBackgroundImage(style) {
-        let bgimg = style && style.backgroundImage;
-        if (bgimg && bgimg != 'none' && ExtractCssUrl(bgimg))
-            return bgimg;
-        return '';
-    }
-    function GetInlineCustomPropertyImage(el) {
-        if (!el || !el.style)
-            return '';
-        for (let i = 0; i < el.style.length; i++) {
-            let prop = el.style[i];
-            if (prop && prop.indexOf('--') === 0 && prop.toLowerCase().indexOf('background') !== -1) {
-                let value = el.style.getPropertyValue(prop);
-                if (ExtractCssUrl(value))
-                    return value;
+    function ReadImage(el) {
+        let urls = new Set(), kind = 'background', selection = '', pending = false, pseudoContent = false;
+        let primary = '', pseudoWidth = 0, pseudoHeight = 0, vector = false;
+        if (isImg(el)) {
+            kind = 'img';
+            let picture = el.parentElement && el.parentElement.localName === 'picture' ? el.parentElement : null;
+            selection = JSON.stringify([el.getAttribute('src'), el.srcset, el.sizes, picture && Array.from(picture.querySelectorAll('source'), source => [source.srcset, source.sizes, source.media, source.type])]);
+            primary = el.currentSrc || el.src;
+            if (primary) urls.add(primary);
+            pending = !el.complete || (!primary && !!(el.srcset || picture));
+        }
+        else if (el.localName === 'input' && el.type === 'image') {
+            kind = 'opaque';
+            if (el.src) urls.add(el.src);
+        }
+        else if (el.localName === 'canvas') {
+            // A live drawing surface has no stable source URL or classification.
+            kind = 'opaque';
+            urls.add('');
+        }
+        else if (el.localName === 'svg') {
+            kind = 'opaque';
+            selection = String(el.wzmDrawingRevision || 0);
+            for (let image of el.querySelectorAll('image')) {
+                let href = image.href && image.href.baseVal;
+                if (href) urls.add(href);
+            }
+            vector = !urls.size || !!el.querySelector('path,use,text,rect,circle,ellipse,line,polygon,polyline,foreignObject');
+        }
+        else if (el.localName === 'object' || el.localName === 'embed') {
+            let mime = (el.type || '').toLowerCase(), src = el.data || el.src || '';
+            if (!mime || /^(image|video)\//.test(mime)) {
+                kind = 'opaque';
+                urls.add(mime.startsWith('video/') ? '' : src);
             }
         }
-        return '';
-    }
-    function GetElementBackground(el, compStyle) {
-        let bgimg = GetStyleBackgroundImage(compStyle);
-        if (bgimg)
-            return { image: bgimg, style: compStyle };
-        for (let pseudo of ['::before', '::after']) {
-            try {
-                let pseudoStyle = getComputedStyle(el, pseudo);
-                bgimg = GetStyleBackgroundImage(pseudoStyle);
-                if (bgimg)
-                    return { image: bgimg, style: pseudoStyle };
-            } catch (err) { /* ignore pseudo-element style failures */ }
+
+        let style = win.getComputedStyle(el);
+        for (let prop of ['background-image', 'content', 'border-image-source'])
+            AddCssUrls(style.getPropertyValue(prop), urls);
+        // The inherited list image only draws on elements with a marker.
+        if (style.display.includes('list-item')) AddCssUrls(style.listStyleImage, urls);
+        if ((style.maskImage || style.webkitMaskImage || '').includes('url(')) {
+            AddCssUrls(style.maskImage || style.webkitMaskImage, urls);
+            kind = 'opaque';
         }
-        bgimg = GetInlineCustomPropertyImage(el);
-        if (bgimg)
-            return { image: bgimg, style: compStyle };
-        return null;
+        let animated = style.animationName !== 'none' || el.wzmHasWebAnimation;
+        for (let pseudo of ['::before', '::after']) {
+            let p = win.getComputedStyle(el, pseudo);
+            animated ||= p.animationName !== 'none';
+            const content = p.content;
+            if (!content || content === 'none' || content === 'normal')
+                continue;
+            if (content.includes('url(')) pseudoContent = true;
+            let pseudoUrls = new Set();
+            for (let prop of ['background-image', 'content', 'border-image-source'])
+                AddCssUrls(p.getPropertyValue(prop), pseudoUrls);
+            if (p.display.includes('list-item')) AddCssUrls(p.listStyleImage, pseudoUrls);
+            let mask = p.maskImage || p.webkitMaskImage || '';
+            if (mask.includes('url(')) {
+                AddCssUrls(mask, pseudoUrls);
+                pseudoContent = true;
+            }
+            if (pseudoUrls.size) {
+                for (let url of pseudoUrls) urls.add(url);
+                pseudoWidth = Math.max(pseudoWidth, parseFloat(p.width) || 0);
+                pseudoHeight = Math.max(pseudoHeight, parseFloat(p.height) || 0);
+            }
+        }
+        // A carousel may change URLs between animationstart and animationend.
+        // Classify every URL in the running effect before exposing any frame.
+        if (animated && el.getAnimations) {
+            for (let animation of el.getAnimations()) {
+                if (!animation.effect || !animation.effect.getKeyframes) continue;
+                for (let frame of animation.effect.getKeyframes()) {
+                    for (let property of ['background', 'backgroundImage', 'borderImageSource', 'listStyleImage', 'content'])
+                        AddCssUrls(frame[property], urls);
+                    if (frame.content && frame.content.includes('url(')) pseudoContent = true;
+                    if (frame.maskImage && frame.maskImage.includes('url(')) {
+                        AddCssUrls(frame.maskImage, urls);
+                        kind = 'opaque';
+                    }
+                }
+            }
+        }
+        if (!urls.size && !pending && !vector)
+            return null;
+        let resolved = Array.from(urls, value => {
+            if (!value) return '';
+            try { return new URL(value, el.baseURI).href; } catch { return ''; }
+        });
+        return { urls: resolved, vector, kind, primary, pending, pseudoContent, pseudoWidth, pseudoHeight, key: JSON.stringify([kind, selection, resolved]) };
     }
-    function SafeControlLimit() {
-        return _settings.maxSafe + Math.min(8, Math.max(3, Math.ceil(_settings.maxSafe / 3)));
+    // Preserve an author's inline !important declaration while overriding it. A page
+    // can replace it while the image is masked (e.g. a virtualized background tile).
+    function OverrideImageStyle(el, property, mask, force) {
+        let saved = el.wzmImageOverrides || (el.wzmImageOverrides = new Map());
+        let current = el.style.getPropertyValue(property), priority = el.style.getPropertyPriority(property);
+        let old = saved.get(property);
+        if (old && current === old.mask && priority === 'important' && old.requested === mask)
+            return;
+        if (!force && priority !== 'important') {
+            saved.delete(property);
+            return;
+        }
+        if (!old || current !== old.mask || priority !== 'important')
+            saved.set(property, { value: current, priority });
+        el.style.setProperty(property, mask, 'important');
+        let override = saved.get(property);
+        override.requested = mask;
+        override.mask = el.style.getPropertyValue(property);
+        el.wzmLastStyle = el.getAttribute('style');
     }
-    function IsFormControl(el) {
-        return /^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
+    function ClearImageMask(el) {
+        RemoveWzmAttr(el, 'data-wzm-image-state');
+        RemoveWzmAttr(el, 'data-wzm-pseudo-content');
+        RemoveWzmAttr(el, 'data-wzm-no-pattern');
+        if (el.wzmImageOverrides) {
+            for (let [prop, old] of el.wzmImageOverrides) {
+                if (el.style.getPropertyValue(prop) !== old.mask || el.style.getPropertyPriority(prop) !== 'important')
+                    continue;
+                if (old.value) el.style.setProperty(prop, old.value, old.priority);
+                else el.style.removeProperty(prop);
+            }
+            el.wzmImageOverrides = null;
+            el.wzmLastStyle = el.getAttribute('style');
+        }
+        MarkWizmaged(el, false);
     }
-    function IsInteractiveElement(el) {
-        if (!el || !el.tagName)
-            return false;
-        if (IsFormControl(el) || el.tagName == 'A')
-            return true;
-        let role = (el.getAttribute('role') || '').toLowerCase();
-        if (/^(button|checkbox|switch|menuitem|tab|link|option)$/.test(role))
-            return true;
-        let control = el.closest('button,a[href],input,select,textarea,[role="button"],[role="checkbox"],[role="switch"],[role="menuitem"],[role="tab"],[role="link"],[aria-label],[aria-labelledby]');
-        return !!control && control != doc.body && control != doc.documentElement;
+    function ApplyImageDecision(el, decision) {
+        let result = decision.result;
+        el.wzmBad = result === 1;
+        el.wzmChecking = result === null;
+        el.wzmUnchecked = result === null || result === -1;
+        el.wzmAlwaysBlock = result === 0 && _settings.alwaysBlock && !showSafeImagesForPage;
+        if (decision.revealed || (result === 0 && !el.wzmAlwaysBlock)) {
+            ClearImageMask(el);
+            return;
+        }
+        let state = el.wzmAlwaysBlock ? 'safe' : el.wzmBad ? 'blocked' : el.wzmChecking ? 'checking' : 'unchecked';
+        SetWzmAttr(el, 'data-wzm-image-state', state);
+        if (_settings.noPattern) SetWzmAttr(el, 'data-wzm-no-pattern', '1');
+        else RemoveWzmAttr(el, 'data-wzm-no-pattern');
+        if (decision.image.pseudoContent) SetWzmAttr(el, 'data-wzm-pseudo-content', '1');
+        else RemoveWzmAttr(el, 'data-wzm-pseudo-content');
+        if (decision.image.kind === 'img') {
+            // Moving the replaced content outside its clipped object box retains
+            // its intrinsic dimensions, responsive selection, loading and events.
+            OverrideImageStyle(el, 'object-position', '-1000000px -1000000px', true);
+        }
+        let root = el.getRootNode();
+        if (decision.image.kind === 'opaque' || (root.host && !styledShadowRoots.has(root)))
+            OverrideImageStyle(el, 'opacity', '0', true);
+        else if (el.wzmImageOverrides && el.wzmImageOverrides.has('opacity')) {
+            let old = el.wzmImageOverrides.get('opacity');
+            if (el.style.getPropertyValue('opacity') === old.mask)
+                el.style.setProperty('opacity', old.value, old.priority);
+            el.wzmImageOverrides.delete('opacity');
+            el.wzmLastStyle = el.getAttribute('style');
+        }
+        OverrideImageStyle(el, 'background-image', 'var(--wzm-image-fill, none)', false);
+        OverrideImageStyle(el, 'border-image-source', 'none', false);
+        OverrideImageStyle(el, 'list-style-image', 'none', false);
+        OverrideImageStyle(el, 'content', 'normal', false);
+        MarkWizmaged(el, true);
+        DoMouseEventListeners(el, true);
     }
-    function IsSafeControlBackground(el, width, height) {
-        if (!el || !el.tagName)
-            return false;
-        let limit = SafeControlLimit();
-        if (IsFormControl(el))
-            return (width > 0 && width <= limit) || (height > 0 && height <= limit);
-        return width > 0 && height > 0 && width <= limit && height <= limit && IsInteractiveElement(el);
+    function AnalyzeSources(el, decision) {
+        let unresolved = decision.image.urls.length + Number(decision.image.vector), unknown = false;
+        function accept(result) {
+            if (showAll || imageDecisions.get(el) !== decision || !el.isConnected || decision.result === 1)
+                return;
+            if (isImg(el) && el.currentSrc && el.currentSrc !== decision.image.primary) {
+                ScanElements([el]);
+                return;
+            }
+            if (result === 1) decision.result = 1;
+            else {
+                if (result !== 0) unknown = true;
+                if (--unresolved) return;
+                decision.result = unknown ? -1 : 0;
+            }
+            ApplyImageDecision(el, decision);
+        }
+        if (decision.image.vector) {
+            const snapshot = decision.image.snapshot;
+            const current = () => !showAll && el.isConnected && imageDecisions.get(el) === decision;
+            if (!snapshot) accept(-1);
+            else {
+                const { blockTarget, serverUrl } = _settings;
+                const key = JSON.stringify([blockTarget, serverUrl, snapshot.key]);
+                wzmAnalyzeLocally(async () => {
+                    if (svgResults.has(key)) return svgResults.get(key);
+                    const classification = (async () => {
+                        const png = await snapshot.rasterize();
+                        if (showAll || _settings.blockTarget !== blockTarget || _settings.serverUrl !== serverUrl) return -1;
+                        if (wzmIsSafari) return wzmLocalImageResult({ r: 'classifyLocalImage', base64: png.split(',')[1] });
+                        return new Promise(resolve => wzmAnalyzeImage(png, resolve));
+                    })().catch(() => -1);
+                    if (svgResults.size >= 128) svgResults.delete(svgResults.keys().next().value);
+                    svgResults.set(key, classification);
+                    const result = await classification;
+                    if (result === -1 && svgResults.get(key) === classification) svgResults.delete(key);
+                    return result;
+                }, accept, current);
+            }
+        }
+        for (let url of decision.image.urls) {
+            if (decision.result === 1) break;
+            function finish(result) {
+                const current = () => !showAll && el.isConnected && imageDecisions.get(el) === decision &&
+                    (el.currentSrc || el.src) === url;
+                if (result === -1 && wzmIsSafari && isImg(el) && current())
+                    wzmAnalyzeLocally(() => classifyLocalImage(el), accept, current);
+                else
+                    accept(result);
+            }
+            if (/^(https?:|data:image\/)/i.test(url)) wzmAnalyzeImage(url, finish);
+            else finish(-1);
+        }
     }
-    function DoElement() {
+    function ScanElements(elements) {
         if (showAll)
             return;
-        let el = this, imgUrl;
-        if (isImg(el)) {
-            //attach load event - needed 1) as we need to catch it after it is switched for the blankImg, 2) in case the img gets changed to something else later
-            DoLoadEventListener(el, true);
-            //see if not yet loaded
-            if (!el.complete) {
-                //hide, to avoid flash until load event is handled
-                MarkWizmaged(el, true);
-                DoHidden(el, true);
-                return;
-            }
-            let elWidth = el.width, elHeight = el.height;
-            if ((el.src == blankImg && !el.srcset) || (el.wzmAllowSrc && el.src == el.wzmAllowSrc.src && el.srcset == el.wzmAllowSrc.srcset)) { //was successfully replaced
-                DoHidden(el, false);
-            }
-            else {
-                let srcForCheck = el.currentSrc || el.src;
-                if (ImageNeedsBlocking(el, elWidth, elHeight, srcForCheck) //needs to be hidden - we need to catch 0 too, as sometimes images start off as zero
-                    && !(el.src && (el.src.endsWith('.svg') || el.src.startsWith('data:image/svg+xml')))) {
-                    if (srcForCheck && srcForCheck !== blankImg && el.wzmLastCheckedSrc !== srcForCheck) {
-                        el.wzmLastCheckedSrc = srcForCheck;
-                        el.wzmBad = false;
-                        el.wzmChecking = false;
-                        el.wzmUnchecked = true;
-                        el.wzmAlwaysBlock = false;
-                    }
-                    DoMouseEventListeners(el, true);
-                    if (!el.wzmHasTitleSetup) {
-                        if (!el.title)
-                            if (el.alt)
-                                el.title = el.alt;
-                            else {
-                                el.src.match(/([-\w]+)(\.[\w]+)?$/i);
-                                el.title = RegExp.$1;
-                            }
-                        el.wzmHasTitleSetup = true;
-                    }
-                    imgUrl = srcForCheck;
-                    if (wzmIsSafari) {
-                        // Replacing src/srcset causes a feedback loop with React
-                        // image loaders in Safari. Mask the replaced element in
-                        // CSS so the page remains the owner of those attributes.
-                        LockSafariImage(el);
-                    }
-                    else {
-                        DoHidden(el, true);
-                        DoImgSrc(el, true);
-                        DoWizmageBG(el, true);
-                        el.src = blankImg;
-                    }
-                }
-                else { //small image
-                    MarkWizmaged(el, false); //maybe !el.complete initially
-                    DoHidden(el, false);
+
+        // Probe and restore in batches so CSS and layout can be read without
+        // invalidating style between elements. Finish all writes before paint.
+        const candidates = [], probes = [], updates = [];
+        try {
+            for (const el of elements) {
+                if (!el.isConnected || el === eye) continue;
+                candidates.push(el);
+                if (el instanceof HTMLVideoElement || !el.hasAttribute('data-wzm-image-state')) continue;
+                const overridden = [];
+                probes.push({ el, overridden });
+                el.setAttribute('data-wzm-probe', '');
+                // Restore the original inline cascade, including var() and relative URLs.
+                for (const [prop, old] of el.wzmImageOverrides || []) {
+                    if (prop === 'object-position' || prop === 'opacity' || el.style.getPropertyValue(prop) !== old.mask)
+                        continue;
+                    overridden.push([prop, old.mask]);
+                    el.style.setProperty(prop, old.value, old.priority);
                 }
             }
-        }
-        else if (el.tagName == 'VIDEO') {
-            BlockVideoAsMatchedFilter(el);
-        }
-        else if (el.tagName == 'PICTURE') {
-            for (let i = 0; i < el.children.length; i++) {
-                let child = el.children[i];
-                if (child.tagName == 'SOURCE')
-                    DoImgSrc(child, true);
+            for (const el of candidates) {
+                const video = el instanceof HTMLVideoElement;
+                const image = video ? null : ReadImage(el);
+                if (video || image || imageDecisions.has(el) || resizeTargets.has(el) ||
+                    el.wzmWizmaged || el.hasAttribute('data-wzm-image-state'))
+                    updates.push({ el, video, image });
             }
-            MarkWizmaged(el, true);
-        }
-        else {
-            let compStyle = getComputedStyle(el), bg = GetElementBackground(el, compStyle), bgimg = bg ? bg.image : '', bgUrl = ResolveImageUrl(ExtractCssUrl(bgimg));
-            if (!bgUrl) {
-                if (el.shadowRoot && !el.shadowRoot.wzmShadowSetup)
-                    setupBody(el.shadowRoot);
-                return;
-            }
-            let width = parseInt(compStyle.width) || el.clientWidth, height = parseInt(compStyle.height) || el.clientHeight; //as per https://developer.mozilla.org/en/docs/Web/API/window.getComputedStyle, getComputedStyle will return the 'used values' for width and height, which is always in px. We also use clientXXX, since sometimes compStyle returns NaN.
-            let likelyProfileImage = IsLikelyProfileImage(el, bgUrl);
-            let likelyPageChromeImage = IsLikelyPageChromeImage(el, bgUrl, width, height);
-            let forceNaturalBg = el.wzmForceBgBlockSrc == bgUrl;
-            if (bgUrl && !forceNaturalBg && !likelyProfileImage && !likelyPageChromeImage && !SizeNeedsBlocking(width, height) && !bgUrl.startsWith(extensionUrl))
-                QueueBgNaturalSizeCheck(el, bgUrl, width, height);
-            if (bgUrl
-                && NeedsBackgroundProcessing(el, bgUrl)
-                && (forceNaturalBg || SizeNeedsBlocking(width, height) || likelyProfileImage) /*we need to catch 0 too, as sometimes elements start off as zero*/
-                && (forceNaturalBg || likelyProfileImage || !IsSafeBackgroundSize(bg.style, width, height))
-                && (likelyProfileImage || !IsSafeControlBackground(el, width, height))
-                && !likelyPageChromeImage
-                && !bgUrl.startsWith(extensionUrl)) {
-                imgUrl = bgUrl;
-                if (el.wzmLastCheckedSrc != bgUrl) {
-                    el.wzmBad = false;
-                    el.wzmChecking = false;
-                    el.wzmUnchecked = true;
-                    el.wzmAlwaysBlock = false;
-                    el.wzmLastCheckedSrc = bgUrl;
-                    el.wzmForceBgBlockSrc = null;
-                    let i = new Image();
-                    i.owner = el;
-                    i.wzmLikelyProfileImage = likelyProfileImage;
-                    i.onload = CheckBgImg;
-                    i.src = bgUrl;
-                }
-                DoWizmageBG(el, true);
-                DoMouseEventListeners(el, true);
-            }
-            if (el.shadowRoot && !el.shadowRoot.wzmShadowSetup) {
-                setupBody(el.shadowRoot);
+        } finally {
+            for (const { el, overridden } of probes) {
+                for (const [prop, mask] of overridden) el.style.setProperty(prop, mask, 'important');
+                if (overridden.length) el.wzmLastStyle = el.getAttribute('style');
+                el.removeAttribute('data-wzm-probe');
             }
         }
-        if (imgUrl) {
-            imgUrl = imgUrl.trim();
-            imgUrl = ResolveImageUrl(ExtractCssUrl(imgUrl) || imgUrl);
-            if (imgUrl.startsWith('http') || imgUrl.startsWith('data:')) {
-                SetChecking(el, true);
-                wzmAnalyzeImage(imgUrl, (r) => {
-                    if (isImg(el) && el.src != blankImg && el.src != imgUrl)
-                        return;
-                    r = Number(r);
-                    el.wzmChecking = false;
-                    if (r === 1) {
-                        DoWizmageBG(el, false);
-                        el.wzmBad = true;
-                        el.wzmAlwaysBlock = false;
-                        el.wzmUnchecked = false;
-                        DoWizmageBG(el, true);
-                        return;
-                    }
-                    if (r === 0) {
-                        if (_settings.alwaysBlock && !showSafeImagesForPage) {
-                            DoWizmageBG(el, false);
-                            el.wzmBad = false;
-                            el.wzmUnchecked = false;
-                            el.wzmAlwaysBlock = true;
-                            DoWizmageBG(el, true);
-                            return;
-                        }
-                        el.wzmBad = false;
-                        el.wzmUnchecked = false;
-                        el.wzmAlwaysBlock = false;
-                        ShowEl.call(el);
-                        return;
-                    }
-                    DoWizmageBG(el, false);
-                    el.wzmBad = false;
-                    el.wzmAlwaysBlock = false;
-                    el.wzmUnchecked = true;
-                    DoWizmageBG(el, true);
-                });
+
+        const maxSafe = _settings.maxSafe;
+        for (const update of updates) {
+            const { el, video, image } = update;
+            if (video) {
+                if (!el.wzmTracked) el.wzmRect = el.getBoundingClientRect();
+                continue;
+            }
+            if (!image) continue;
+            const rect = el.getBoundingClientRect();
+            el.wzmRect = rect;
+            update.small = rect.width > 0 && rect.height > 0 &&
+                Math.max(rect.width, image.pseudoWidth) <= maxSafe && Math.max(rect.height, image.pseudoHeight) <= maxSafe;
+            if (!update.small && image.vector && _settings.blockTarget !== 'all') {
+                image.snapshot = wzmInlineSvg.snapshot(el);
+                if (image.snapshot) image.key += image.snapshot.key;
             }
         }
+        for (const { el, video, image, small } of updates)
+            UpdateElement(el, video, image, small);
     }
-    function ShouldCheckBgNaturalSize(el, bgUrl, width, height) {
-        if (!bgUrl || el.wzmNaturalSafeSrc == bgUrl || el.wzmNaturalCheckingSrc == bgUrl)
-            return false;
-        if (/\.(svg)([?#].*)?$/i.test(bgUrl) || bgUrl.startsWith('data:image/svg+xml'))
-            return false;
-        if (IsSafeControlBackground(el, width, height))
-            return false;
-        return width == 0 || height == 0 || width >= 96 || height >= 96 || (width * height) >= 4096;
-    }
-    function QueueBgNaturalSizeCheck(el, bgUrl, width, height) {
-        if (!ShouldCheckBgNaturalSize(el, bgUrl, width, height))
-            return;
-        el.wzmNaturalCheckingSrc = bgUrl;
-        let i = new Image();
-        i.owner = el;
-        i.wzmBgUrl = bgUrl;
-        i.onload = CheckBgNaturalImg;
-        i.onerror = function () {
-            if (this.owner && this.owner.wzmNaturalCheckingSrc == this.wzmBgUrl) {
-                this.owner.wzmNaturalCheckingSrc = null;
-                this.owner.wzmNaturalCheckImg = null;
-            }
-            this.onload = null;
-            this.onerror = null;
-        };
-        el.wzmNaturalCheckImg = i;
-        i.src = bgUrl;
-    }
-    function CheckBgNaturalImg() {
-        let el = this.owner, bgUrl = this.wzmBgUrl;
-        if (!el) {
-            this.onload = null;
-            this.onerror = null;
+    function UpdateElement(el, video, image, small) {
+        if (video) {
+            if (!wzmVideoRevealed(el))
+                BlockVideoAsMatchedFilter(el);
             return;
         }
-        if (el.wzmNaturalCheckingSrc == bgUrl)
-            el.wzmNaturalCheckingSrc = null;
-        if (el.wzmNaturalCheckImg == this)
-            el.wzmNaturalCheckImg = null;
-        if (IsSafeRenderedSize(this.width, this.height)) {
-            el.wzmNaturalSafeSrc = bgUrl;
-            this.onload = null;
-            this.onerror = null;
+        if (image && resizeObserver && !resizeTargets.has(el)) {
+            resizeObserver.observe(el);
+            resizeTargets.add(el);
+        }
+        if (!image || small) {
+            imageDecisions.delete(el);
+            if (el.wzmWizmaged || el.hasAttribute('data-wzm-image-state')) ClearImageMask(el);
+            if (!image && resizeTargets.delete(el)) resizeObserver.unobserve(el);
             return;
         }
-        el.wzmForceBgBlockSrc = bgUrl;
-        DoElement.call(el);
-        this.onload = null;
-        this.onerror = null;
-    }
-    function CheckBgImg() {
-        let el = this;
-        if (el.owner) {
-            let compStyle = getComputedStyle(el.owner);
-            let width = parseInt(compStyle.width) || el.owner.clientWidth;
-            let height = parseInt(compStyle.height) || el.owner.clientHeight;
-            if (!el.wzmLikelyProfileImage && (IsSafeRenderedSize(el.width, el.height) || IsSafeControlBackground(el.owner, width, height)))
-                ShowEl.call(el.owner);
+        let previous = imageDecisions.get(el);
+        if (previous && previous.image.key === image.key) {
+            let justLoaded = previous.image.pending && !image.pending;
+            previous.image = image;
+            ApplyImageDecision(el, previous);
+            if (justLoaded && previous.result === null) AnalyzeSources(el, previous);
+            return;
         }
-        this.onload = null;
+        if (previous || el.wzmWizmaged) ClearImageMask(el);
+        let all = _settings.blockTarget === 'all';
+        let decision = { image, result: all ? 1 : null, revealed: false };
+        imageDecisions.set(el, decision);
+        ApplyImageDecision(el, decision);
+        if (!all && !image.pending)
+            AnalyzeSources(el, decision);
     }
-    ;
     function MarkWizmaged(el, toggle) {
         if (toggle) {
             if (el.wzmUnchecked === undefined)
@@ -1996,151 +1285,11 @@ function DoWin(win, winContentLoaded) {
             if (!el.wzmTracked) {
                 elList.push(el);
                 el.wzmTracked = true;
-                el.wzmRect = el.getBoundingClientRect();
+                if (!el.wzmRect) el.wzmRect = el.getBoundingClientRect();
             }
         }
         else
             el.wzmWizmaged = false;
-    }
-    let wizmageBGInlineProps = ['background-image', 'background-repeat', 'background-size', 'background-position'];
-    function GetWizmageBGPatternUrl(el, shade) {
-        shade = Math.max(0, Math.min(7, Number(shade) || 0));
-        let light = el && (el.wzmChecking || el.wzmAlwaysBlock || HasClass(el, 'wizmage-light') || (el.getAttribute && el.getAttribute('data-wzm-light') == '1'));
-        let file = el && el.wzmAlwaysBlock ? 'pattern-light0.png' : (el && el.wzmChecking ? 'pattern-light2.png' : ((light ? 'pattern-light' : 'pattern') + shade + '.png'));
-        return 'url("' + wzmGetURL(file) + '")';
-    }
-    function SaveWizmageInlineBGProp(el, prop) {
-        if (!el.wzmSavedInlineBG)
-            el.wzmSavedInlineBG = {};
-        if (prop in el.wzmSavedInlineBG)
-            return;
-        el.wzmSavedInlineBG[prop] = {
-            value: el.style.getPropertyValue(prop),
-            priority: el.style.getPropertyPriority(prop)
-        };
-    }
-    function ApplyWizmageBGInline(el, shade) {
-        if (!el || !el.style)
-            return;
-        for (let prop of wizmageBGInlineProps)
-            SaveWizmageInlineBGProp(el, prop);
-        el.style.setProperty('background-image', GetWizmageBGPatternUrl(el, shade), 'important');
-        el.style.setProperty('background-repeat', 'repeat', 'important');
-        el.style.setProperty('background-size', 'auto', 'important');
-        el.style.setProperty('background-position', '0 0', 'important');
-        el.wzmHasInlineWizmageBG = true;
-    }
-    function ClearWizmageBGInline(el) {
-        if (!el || !el.style || (!el.wzmHasInlineWizmageBG && !el.wzmSavedInlineBG))
-            return;
-        let saved = el.wzmSavedInlineBG || {};
-        for (let prop of wizmageBGInlineProps) {
-            let old = saved[prop];
-            if (old && old.value)
-                el.style.setProperty(prop, old.value, old.priority || '');
-            else
-                el.style.removeProperty(prop);
-        }
-        el.wzmSavedInlineBG = null;
-        el.wzmHasInlineWizmageBG = false;
-    }
-    function HasWizmageBGRendered(el) {
-        if (!el || !el.wzmHasWizmageBG)
-            return false;
-        let bg = GetElementBackground(el, getComputedStyle(el));
-        let bgUrl = ResolveImageUrl(ExtractCssUrl(bg ? bg.image : ''));
-        return !!(bgUrl && bgUrl.startsWith(extensionUrl));
-    }
-    function NeedsBackgroundProcessing(el, bgUrl) {
-        return !el.wzmWizmaged || el.wzmLastCheckedSrc != bgUrl || (el.wzmHasWizmageBG && !HasWizmageBGRendered(el));
-    }
-    function DoWizmageBG(el, toggle) {
-        if (toggle && !el.wzmHasWizmageBG) {
-            let shade = el.wzmBad ? 5 : (el.wzmChecking ? 2 : (el.wzmUnchecked ? 1 : 7));
-            el.wzmShade = shade;
-            ApplyWizmageBGAttrs(el, shade);
-            ApplyWizmageBGInline(el, shade);
-            AddClass(el, 'wizmage-pattern-bg-img wizmage-cls wizmage-shade-' + shade);
-            if (el.wzmChecking)
-                AddClass(el, 'wizmage-checking');
-            if (el.wzmAlwaysBlock)
-                AddClass(el, 'wizmage-always');
-            el.wzmTapState = 0;
-            el.wzmHasWizmageBG = true;
-            MarkWizmaged(el, true);
-        }
-        else if (!toggle && el.wzmHasWizmageBG) {
-            ClearWizmageBGAttrs(el);
-            ClearWizmageBGInline(el);
-            RemoveClass(el, 'wizmage-pattern-bg-img');
-            RemoveClass(el, 'wizmage-cls');
-            RemoveClass(el, 'wizmage-shade-' + el.wzmShade);
-            RemoveClass(el, 'wizmage-always');
-            RemoveClass(el, 'wizmage-checking');
-            el.wzmHasWizmageBG = false;
-            MarkWizmaged(el, false);
-        }
-        else if (toggle && el.wzmHasWizmageBG) {
-            ApplyWizmageBGAttrs(el, el.wzmShade);
-            ApplyWizmageBGInline(el, el.wzmShade);
-        }
-        else if (!toggle) {
-            ClearWizmageBGAttrs(el);
-            ClearWizmageBGInline(el);
-        }
-    }
-    function SetChecking(el, toggle) {
-        if (el.wzmChecking === toggle)
-            return;
-        el.wzmChecking = toggle;
-        if (el.wzmHasWizmageBG) {
-            DoWizmageBG(el, false);
-            DoWizmageBG(el, true);
-        }
-    }
-    //for IMG,SOURCE
-    function DoImgSrc(el, toggle) {
-        if (toggle) {
-            if (!el.style.width && !el.style.height) {
-                el.style.width = el.width + 'px';
-                el.style.height = el.height + 'px';
-                el.wzmSetSize = true;
-            }
-            if (el.tagName != 'SOURCE') {
-                el.oldsrc = el.src;
-                el.src = '';
-            }
-            el.oldsrcset = el.srcset;
-            el.srcset = '';
-        }
-        else {
-            if (el.tagName != 'SOURCE' && el.oldsrc != undefined) //may be undefined if img was hidden and never loaded
-                el.src = el.oldsrc || '';
-            if (el.oldsrcset != undefined)
-                el.srcset = el.oldsrcset || '';
-            if (el.wzmSetSize) {
-                el.style.width = el.style.height = null;
-                el.wzmSetSize = false;
-            }
-        }
-    }
-    function DoHidden(el, toggle) {
-        if (toggle && !el.wzmHidden) {
-            SetWzmAttr(el, 'data-wzm-hide', '1');
-            AddClass(el, 'wizmage-hide');
-            el.wzmHidden = true;
-        }
-        else if (!toggle && el.wzmHidden) {
-            RemoveWzmAttr(el, 'data-wzm-hide');
-            RemoveClass(el, 'wizmage-hide');
-            el.wzmHidden = false;
-        }
-        else if (toggle) {
-            SetWzmAttr(el, 'data-wzm-hide', '1');
-        }
-        else {
-            RemoveWzmAttr(el, 'data-wzm-hide');
-        }
     }
     function AddClassOnce(el, c) {
         if (!HasClass(el, c))
@@ -2160,167 +1309,47 @@ function DoWin(win, winContentLoaded) {
         if (el && el.removeAttribute && el.hasAttribute(name))
             el.removeAttribute(name);
     }
-    function ApplyWizmageBGAttrs(el, shade) {
-        if (!el)
-            return;
-        SetWzmAttr(el, 'data-wzm-pattern-bg-img', '1');
-        SetWzmAttr(el, 'data-wzm-shade', String(shade != null ? shade : (el.wzmShade || 0)));
-        if (el.wzmChecking)
-            SetWzmAttr(el, 'data-wzm-checking', '1');
-        else
-            RemoveWzmAttr(el, 'data-wzm-checking');
-        if (el.wzmAlwaysBlock)
-            SetWzmAttr(el, 'data-wzm-always', '1');
-        else
-            RemoveWzmAttr(el, 'data-wzm-always');
-    }
-    function ClearWizmageBGAttrs(el) {
-        RemoveWzmAttr(el, 'data-wzm-pattern-bg-img');
-        RemoveWzmAttr(el, 'data-wzm-shade');
-        RemoveWzmAttr(el, 'data-wzm-checking');
-        RemoveWzmAttr(el, 'data-wzm-always');
-    }
-    function HasWizmageBGApplied(el) {
-        return HasClass(el, 'wizmage-pattern-bg-img') || (el && el.getAttribute && el.getAttribute('data-wzm-pattern-bg-img') == '1');
-    }
-    function HasWizmageLockApplied(el) {
-        return HasClass(el, 'wizmage-locked') || (el && el.getAttribute && el.getAttribute('data-wzm-locked') == '1');
-    }
     function BlockVideoAsMatchedFilter(el) {
         if (!el)
             return;
-        let rect = el.getBoundingClientRect();
-        if (!el.wzmSetVideoSize && !el.style.width && !el.style.height && rect.width > 0 && rect.height > 0) {
-            el.style.width = rect.width + 'px';
-            el.style.height = rect.height + 'px';
-            el.wzmSetVideoSize = true;
+        if (!el.wzmVideoGuard) {
+            // Native media events do not bubble out of declarative shadow roots.
+            // Checking here also detects srcObject changes, which have no DOM attribute.
+            el.wzmVideoGuard = function () {
+                if (wzmVideoRevealed(el))
+                    return;
+                if (wzmVideoFiltering && !el.wzmWizmaged)
+                    BlockVideoAsMatchedFilter(el);
+                if (wzmVideoFiltering && !el.paused)
+                    el.pause();
+            };
+            for (const type of ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing'])
+                el.addEventListener(type, el.wzmVideoGuard);
         }
-        DoHidden(el, false);
-        let alreadyBlocked = el.wzmHasWizmageBG && el.wzmBad === true && !el.wzmChecking && !el.wzmUnchecked && !el.wzmAlwaysBlock;
-        if (!alreadyBlocked) {
-            if (el.wzmHasWizmageBG)
-                DoWizmageBG(el, false);
-            el.wzmBad = true;
-            el.wzmChecking = false;
-            el.wzmUnchecked = false;
-            el.wzmAlwaysBlock = false;
-            DoWizmageBG(el, true);
-        }
-        else {
-            ApplyWizmageBGAttrs(el, el.wzmShade);
-        }
+        if (!el.paused)
+            el.pause();
+        ApplyImageDecision(el, { result: 1, image: { kind: 'img', pseudoContent: true } });
         SetWzmAttr(el, 'data-wzm-locked', '1');
-        if (!el.wzmVideoLockClassApplied) {
-            AddClassOnce(el, 'wizmage-locked');
-            el.wzmVideoLockClassApplied = true;
-        }
-        DoMouseEventListeners(el, true);
     }
     function UnlockVideo(el) {
         RemoveWzmAttr(el, 'data-wzm-locked');
-        RemoveClass(el, 'wizmage-locked');
-        el.wzmVideoLockClassApplied = false;
-        DoWizmageBG(el, false);
-        RemoveClass(el, 'wizmage-light');
-        if (el.wzmSetVideoSize) {
-            el.style.width = el.style.height = null;
-            el.wzmSetVideoSize = false;
-        }
-    }
-    function LockSafariImage(el) {
-        if (!el)
-            return;
-        DoHidden(el, false);
-        DoWizmageBG(el, true);
-        SetWzmAttr(el, 'data-wzm-locked', '1');
-        AddClassOnce(el, 'wizmage-locked');
-        el.wzmImageLockClassApplied = true;
-    }
-    function UnlockSafariImage(el) {
-        if (!el)
-            return;
-        RemoveWzmAttr(el, 'data-wzm-locked');
-        RemoveClass(el, 'wizmage-locked');
-        el.wzmImageLockClassApplied = false;
-        DoWizmageBG(el, false);
+        ClearImageMask(el);
+        wzmRevealVideo(el);
     }
     function RehideEl(el) {
         if (!el || !el.wzmBeenBlocked)
             return;
-        let preserveSrc = function (node) {
-            let prevSrc = node.oldsrc, prevSrcSet = node.oldsrcset;
-            DoImgSrc(node, true);
-            if (prevSrc !== undefined && prevSrc !== blankImg)
-                node.oldsrc = prevSrc;
-            if (prevSrcSet !== undefined)
-                node.oldsrcset = prevSrcSet;
-        };
-        if (isImg(el)) {
-            if (wzmIsSafari) {
-                LockSafariImage(el);
-            }
-            else {
-                DoHidden(el, true);
-                preserveSrc(el);
-                DoWizmageBG(el, true);
-                el.src = blankImg;
-            }
-            el.wzmAllowSrc = null;
-        }
-        else if (el.tagName == 'VIDEO') {
+        if (el instanceof HTMLVideoElement) {
+            wzmForgetVideo(el);
             BlockVideoAsMatchedFilter(el);
         }
-        else if (el.tagName == 'PICTURE') {
-            for (let i = 0; i < el.children.length; i++) {
-                let child = el.children[i];
-                if (child.tagName == 'SOURCE')
-                    preserveSrc(child);
-            }
-            MarkWizmaged(el, true);
-        }
         else {
-            DoWizmageBG(el, true);
+            let decision = imageDecisions.get(el);
+            if (!decision) return;
+            decision.revealed = false;
+            ScanElements([el]);
         }
         el.wzmTapState = 0;
-        el.wzmLongPressShown = false;
-    }
-    function ShouldRemainBlocked(el) {
-        return !!(el && el.wzmBeenBlocked && (el.wzmBad || el.wzmChecking || el.wzmUnchecked || el.wzmAlwaysBlock));
-    }
-    function RepairBlockedClasses(el) {
-        if (!ShouldRemainBlocked(el))
-            return;
-        if (el.wzmHidden)
-            SetWzmAttr(el, 'data-wzm-hide', '1');
-        if (el.wzmHasWizmageBG)
-            DoWizmageBG(el, true);
-        if (wzmIsSafari && isImg(el)) {
-            SetWzmAttr(el, 'data-wzm-locked', '1');
-            AddClassOnce(el, 'wizmage-locked');
-        }
-        if (el.tagName == 'VIDEO' && el.wzmWizmaged)
-            SetWzmAttr(el, 'data-wzm-locked', '1');
-    }
-    function RehideBlockedElements() {
-        if (!elList.length)
-            return;
-        let copy = elList.slice();
-        for (let el of copy) {
-            if (!ShouldRemainBlocked(el))
-                continue;
-            RepairBlockedClasses(el);
-            if (isImg(el)) {
-                if (!el.wzmAllowSrc && (el.src != blankImg || el.srcset))
-                    RehideEl(el);
-            }
-            else if (el.tagName == 'VIDEO') {
-                if (!HasWizmageLockApplied(el) || !HasWizmageBGApplied(el))
-                    BlockVideoAsMatchedFilter(el);
-            }
-            else if (!el.wzmWizmaged || (el.wzmHasWizmageBG && (!HasWizmageBGApplied(el) || !HasWizmageBGRendered(el)))) {
-                RehideEl(el);
-            }
-        }
     }
     function RehideAll() {
         if (showAll || !elList.length)
@@ -2329,7 +1358,6 @@ function DoWin(win, winContentLoaded) {
             RehideEl(el);
         if (eye)
             eye.style.display = 'none';
-        lastTapShownEl = null;
         lastTapEyeEl = null;
     }
     function DoMouseEventListeners(el, toggle) {
@@ -2351,6 +1379,7 @@ function DoWin(win, winContentLoaded) {
             return;
         if (toggle && !el.wzmHasTouchEventListeners) {
             el.wzmTouchStartHandler = function (e) {
+                if (!e.isTrusted) return;
                 let now = Date.now();
                 let allowRehideTap = !el.wzmWizmaged && el.wzmLastShownAt && (now - el.wzmLastShownAt < rehideTapWindow);
                 if (showAll || (!el.wzmWizmaged && !allowRehideTap))
@@ -2378,6 +1407,7 @@ function DoWin(win, winContentLoaded) {
                     el.wzmTapMoved = true;
             };
             el.wzmTouchEndHandler = function (e) {
+                if (!e.isTrusted) return;
                 if (el.wzmTouchStartedBlocked && !el.wzmTapMoved) {
                     let now = Date.now();
                     let state = el.wzmTapState || 0;
@@ -2390,7 +1420,6 @@ function DoWin(win, winContentLoaded) {
                     else if (state === 1) {
                         ShowEl.call(el);
                         el.wzmTapState = 2;
-                        lastTapShownEl = el;
                         el.wzmLastShownAt = now;
                         if (eye)
                             eye.style.display = 'none';
@@ -2400,7 +1429,6 @@ function DoWin(win, winContentLoaded) {
                         if (el.wzmLastShownAt && (now - el.wzmLastShownAt < rehideTapWindow)) {
                             RehideEl(el);
                             el.wzmLastShownAt = 0;
-                            lastTapShownEl = null;
                             consumed = true;
                         }
                     }
@@ -2418,7 +1446,7 @@ function DoWin(win, winContentLoaded) {
                 el.wzmTapMoved = false;
             };
             el.wzmClickCaptureHandler = function (e) {
-                if (el.wzmWizmaged || el.wzmHidden) {
+                if (el.wzmWizmaged) {
                     e.preventDefault();
                     e.stopPropagation();
                     return;
@@ -2459,16 +1487,6 @@ function DoWin(win, winContentLoaded) {
             el.wzmHasTouchEventListeners = false;
         }
     }
-    function DoLoadEventListener(el, toggle) {
-        if (toggle && !el.wzmHasLoadEventListener) {
-            el.addEventListener('load', DoElement);
-            el.wzmHasLoadEventListener = true;
-        }
-        else if (!toggle && el.wzmHasLoadEventListener) {
-            el.removeEventListener('load', DoElement);
-            el.wzmHasLoadEventListener = false;
-        }
-    }
     function DoHover(el, toggle, evt) {
         let coords = el.wzmRect;
         if (toggle && !el.wzmHasHover) {
@@ -2495,10 +1513,12 @@ function DoWin(win, winContentLoaded) {
                     doc.body.appendChild(eye);
                 PositionEye(el, coords);
                 eye.style.display = 'block';
-                eye.style.backgroundColor = el.tagName == 'VIDEO' ? '#fff' : '';
+                eye.style.backgroundColor = el instanceof HTMLVideoElement ? '#fff' : '';
                 let setupEye = function () {
                     eye.style.backgroundImage = eyeCSSUrl;
+                    eye.setAttribute('aria-label', el instanceof HTMLVideoElement ? 'Show video' : 'Show image');
                     eye.onclick = function (e) {
+                        if (!e.isTrusted) return;
                         if (e && (e.ctrlKey || e.shiftKey)) {
                             e.stopPropagation();
                             ShowSafeImagesForPage();
@@ -2508,8 +1528,10 @@ function DoWin(win, winContentLoaded) {
                         e.stopPropagation();
                         ShowEl.call(el);
                         eye.style.backgroundImage = undoCSSUrl;
+                        eye.setAttribute('aria-label', el instanceof HTMLVideoElement ? 'Hide video' : 'Hide image');
                         DoHoverVisualClearTimer(el, true);
                         eye.onclick = function (e) {
+                            if (!e.isTrusted) return;
                             e.stopPropagation();
                             RehideEl(el);
                             setupEye();
@@ -2522,7 +1544,6 @@ function DoWin(win, winContentLoaded) {
             else {
                 SetWzmAttr(el, 'data-wzm-light', '1');
                 AddClass(el, 'wizmage-light');
-                ApplyWizmageBGInline(el, el.wzmShade);
             }
             DoHoverVisualClearTimer(el, true);
             el.wzmHasHoverVisual = true;
@@ -2533,7 +1554,6 @@ function DoWin(win, winContentLoaded) {
             else {
                 RemoveWzmAttr(el, 'data-wzm-light');
                 RemoveClass(el, 'wizmage-light');
-                ApplyWizmageBGInline(el, el.wzmShade);
             }
             DoHoverVisualClearTimer(el, false);
             el.wzmHasHoverVisual = false;
@@ -2545,7 +1565,6 @@ function DoWin(win, winContentLoaded) {
         if (_settings.noEye) {
             SetWzmAttr(el, 'data-wzm-light', '1');
             AddClass(el, 'wizmage-light');
-            ApplyWizmageBGInline(el, el.wzmShade);
             return;
         }
         if (lastTapEyeEl && lastTapEyeEl != el) {
@@ -2572,7 +1591,7 @@ function DoWin(win, winContentLoaded) {
         eye.style.cursor = 'default';
         eye.style.pointerEvents = 'none';
         eye.style.filter = 'none';
-        eye.style.backgroundColor = el.tagName == 'VIDEO' ? '#fff' : '';
+        eye.style.backgroundColor = el instanceof HTMLVideoElement ? '#fff' : '';
         eye.style.backgroundImage = eyeCSSUrl;
     }
     function ShowEyeAt(x, y, isGreen) {
@@ -2593,38 +1612,19 @@ function DoWin(win, winContentLoaded) {
         eye.style.filter = isGreen ? 'hue-rotate(90deg) saturate(3) brightness(1.2)' : 'none';
         lastTapEyeEl = null;
     }
-    function ShowSafeImagesForPage() {
-        if (!_settings.alwaysBlock) {
-            showSafeImagesForPage = false;
-            return;
-        }
-        showSafeImagesForPage = true;
+    function SetShowSafeImages(allow) {
+        showSafeImagesForPage = !!_settings.alwaysBlock && allow;
         for (let el of elList) {
-            if (el && el.wzmWizmaged && el.wzmBad === false && el.wzmUnchecked === false)
-                ShowEl.call(el);
+            let decision = imageDecisions.get(el);
+            if (decision && decision.result === 0)
+                ApplyImageDecision(el, decision);
         }
     }
-    function RehideSafeImagesForPage() {
-        if (!_settings.alwaysBlock) {
-            showSafeImagesForPage = false;
-            return;
-        }
-        showSafeImagesForPage = false;
-        for (let el of elList) {
-            if (el && el.wzmBeenBlocked && el.wzmBad === false && el.wzmUnchecked === false)
-                RehideEl(el);
-        }
+    function ShowSafeImagesForPage() {
+        SetShowSafeImages(true);
     }
     function UpdateAllowSafeForPage() {
-        if (!_settings.alwaysBlock) {
-            showSafeImagesForPage = false;
-            return;
-        }
-        let next = !!allowSafeDomain;
-        if (next && !showSafeImagesForPage)
-            ShowSafeImagesForPage();
-        else if (!next && showSafeImagesForPage)
-            RehideSafeImagesForPage();
+        SetShowSafeImages(allowSafeDomain);
     }
     function DoHoverVisualClearTimer(el, toggle) {
         if (toggle) {
@@ -2712,49 +1712,19 @@ function DoWin(win, winContentLoaded) {
         return mouseEvt.x >= coords.left && mouseEvt.x < coords.right && mouseEvt.y >= coords.top && mouseEvt.y < coords.bottom;
     }
     function ShowEl() {
-        //mustn't trigger the observer here to call DoElement on this
         let el = this;
-        DoHidden(el, false);
-        if (isImg(el)) {
-            if (wzmIsSafari)
-                UnlockSafariImage(el);
-            else {
-                DoImgSrc(el, false);
-                DoWizmageBG(el, false);
-            }
-            el.wzmAllowSrc = { src: el.src, srcset: el.srcset };
-            RemoveWzmAttr(el, 'data-wzm-light');
-            RemoveClass(el, 'wizmage-light');
-        }
-        else if (el.tagName == 'VIDEO') {
+        if (el instanceof HTMLVideoElement)
             UnlockVideo(el);
-        }
-        else if (el.tagName == 'PICTURE') {
-            for (let i = 0; i < el.children.length; i++) {
-                let node = el.children[i];
-                if (node.tagName == 'SOURCE')
-                    DoImgSrc(node, false);
-            }
-            MarkWizmaged(el, false);
-            RemoveWzmAttr(el, 'data-wzm-light');
-            RemoveClass(el, 'wizmage-light');
-        }
         else {
-            DoWizmageBG(el, false);
-            RemoveWzmAttr(el, 'data-wzm-light');
-            RemoveClass(el, 'wizmage-light');
+            let decision = imageDecisions.get(el);
+            if (decision) decision.revealed = true;
+            ClearImageMask(el);
         }
-        el.wzmAlwaysBlock = false;
-        el.wzmChecking = false;
-        el.wzmUnchecked = false;
-        if (el.wzmCheckTimeout) {
-            clearTimeout(el.wzmCheckTimeout);
-            el.wzmCheckTimeout = undefined;
-        }
-        if (showAll) {
-            DoMouseEventListeners(el, false);
-        }
+        RemoveWzmAttr(el, 'data-wzm-light');
+        RemoveClass(el, 'wizmage-light');
+        if (showAll) DoMouseEventListeners(el, false);
     }
+    Start();
 }
 function RemoveClass(el, n) {
     let names = (n || '').split(/\s+/).filter(Boolean);
@@ -2775,3 +1745,8 @@ function AddClass(el, c) {
     }
     el.className += ' ' + c;
 }
+
+// Begin observing as the parser creates the body, including shadow media
+// before DOMContentLoaded. Until settings arrive even the size exception waits.
+applyEffectiveSettings({ ...wzmFilterSettings.normalize(), maxSafe: 0 }, false);
+RefreshSettings();

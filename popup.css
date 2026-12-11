@@ -74,7 +74,6 @@ label {
 #advice { display: none; padding: 0; margin: 6px 0 0 0; list-style: none; font-size: 10.5px; color: #6b7280; }
     #advice > li { margin-bottom: 4px; }
 
-#exclude-tab-wrap { display: none; }
 #exclude-tab-wrap .item { margin-bottom: 10px; }
 #err-msg { color: #dc2626; font-size: 12px; margin-bottom: 10px; }
 

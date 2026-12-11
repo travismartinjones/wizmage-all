@@ -375,14 +375,14 @@
             <label class="radio-pill"><input type="radio" name="block-target" value="men" /> Men</label>
             <label class="radio-pill"><input type="radio" name="block-target" value="women" /> Women</label>
             <label class="radio-pill"><input type="radio" name="block-target" value="people" /> People</label>
-            <span class="info-icon" title="When anything other than 'All Images' is selected, image URLs are sent to the Wizmage server for AI inspection. Only images that match the selection are hidden.">?</span>
+            <span class="info-icon" title="When anything other than 'All Images' is selected, image URLs are sent to the Wizmage server for AI inspection. While filtering is active, videos stay hidden and paused until you choose to show them.">?</span>
         </div>
 
         <h3>Display</h3>
         <div class="item-row">
             <input type="checkbox" id="noPattern" />
             <label for="noPattern">Don't show pattern for hidden images</label>
-            <span id="noPatternInfo" class="info-icon" title="Note that the pattern was carefully designed to be partly transparent, so you can see what is behind it, yet opaque enough to be able to read white text on it, which without the pattern will be completely invisible. The pattern is also useful as you can see where image-buttons are (often though, Wizmage will detect that these are buttons (or icons) and show them automatically), and if you're buying a product, you can locate the image of the product to reveal with ALT-a.">?</span>
+            <span id="noPatternInfo" class="info-icon" title="The pattern marks hidden images and videos. Hover over a placeholder and press Alt+A to reveal it.">?</span>
         </div>
         <div class="item-row">
             <input type="checkbox" id="noEye" />
@@ -392,12 +392,12 @@
         <div class="item-row">
             <input type="checkbox" id="always-block" />
             <label for="always-block">Always block (even if safe)</label>
-            <span class="info-icon" title="Keeps all images blocked. Images classified as safe use a green pattern and can be allowed per website from the popup.">?</span>
+            <span class="info-icon" title="Keeps classified-safe images hidden too. Use a safe-image exception to show those images on a site.">?</span>
         </div>
         <div class="item-row">
             <label style="margin-right:8px">Maximum Safe pixels</label>
             <input type="text" id="max-safe" style="width:70px;" />
-            <span class="info-icon" title="The maximum size of images that you always want shown. Must be 1-1000.">?</span>
+            <span class="info-icon" title="Images are shown when both their displayed width and height fit this limit (1–1000 pixels). Videos always require a reveal while filtering is active.">?</span>
         </div>
         <div class="item-row">
             <input type="checkbox" id="close-on-click" />
@@ -415,7 +415,7 @@
             <input type='text' id='addName'>
             <input type='submit' value='Add Exception' id='addBut'>
         </form>
-        <div style="margin-top:4px"><i>a URL containing any of the following lines will be matched</i></div>
+        <div style="margin-top:4px"><i>Domains include subdomains. Full URLs match pages starting at that address. Other entries match text in the URL.</i></div>
         <div id='list'></div>
         <div class="item-row">
             <input type="checkbox" id="free-text" />
@@ -428,10 +428,11 @@
                 <input type='text' id='allow-safe-add'>
                 <input type='submit' value='Add Exception' id='allow-safe-add-but'>
             </form>
-            <div style="margin-top:4px"><i>safe images are shown on URLs containing any of the following lines</i></div>
+            <div style="margin-top:4px"><i>Safe images are shown on matching sites. Use a domain or text from the URL.</i></div>
             <div id='allow-safe-list'></div>
         </div>
     </div>
+    <script src='filter-settings.js'></script>
     <script src='options.js'></script>
 </body>
 </html>

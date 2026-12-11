@@ -58,7 +58,12 @@ class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     private func classifyLocalImage(_ base64: String) -> [String: Any] {
         guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              CGImageSourceGetCount(source) == 1,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 320
+              ] as CFDictionary) else {
             return [ "ok": false ]
         }
 

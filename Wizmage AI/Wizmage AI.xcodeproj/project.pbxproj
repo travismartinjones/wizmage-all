@@ -32,6 +32,7 @@
 		E818BE742F2323B2005A3C39 /* gear.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE4C2F2323B2005A3C39 /* gear.png */; };
 		E818BE752F2323B2005A3C39 /* icon16.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE4D2F2323B2005A3C39 /* icon16.png */; };
 		E818BE762F2323B2005A3C39 /* migrate-settings.htm in Resources */ = {isa = PBXBuildFile; fileRef = E818BE4E2F2323B2005A3C39 /* migrate-settings.htm */; };
+		D1D001110000000000000002 /* video-playback.js in Resources */ = {isa = PBXBuildFile; fileRef = D1D001110000000000000001 /* video-playback.js */; };
 		E818BE772F2323B2005A3C39 /* js.js in Resources */ = {isa = PBXBuildFile; fileRef = E818BE4F2F2323B2005A3C39 /* js.js */; };
 		E818BE782F2323B2005A3C39 /* icon.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE502F2323B2005A3C39 /* icon.png */; };
 		E818BE792F2323B2005A3C39 /* popup.js in Resources */ = {isa = PBXBuildFile; fileRef = E818BE512F2323B2005A3C39 /* popup.js */; };
@@ -61,6 +62,9 @@
 		E818BE932F2323B2005A3C39 /* pattern-light7.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE6B2F2323B2005A3C39 /* pattern-light7.png */; };
 		E818BE942F2323B2005A3C39 /* pattern-light6.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE6C2F2323B2005A3C39 /* pattern-light6.png */; };
 		E818BE952F2323B2005A3C39 /* pattern-light2.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE6D2F2323B2005A3C39 /* pattern-light2.png */; };
+		5F11A0012F2323B2005A3C39 /* filter-settings.js in Resources */ = {isa = PBXBuildFile; fileRef = 5F11A0032F2323B2005A3C39 /* filter-settings.js */; };
+		5F11B0012F2323B2005A3C39 /* image-classifier.js in Resources */ = {isa = PBXBuildFile; fileRef = 5F11B0032F2323B2005A3C39 /* image-classifier.js */; };
+		5F11C0012F2323B2005A3C39 /* inline-svg.js in Resources */ = {isa = PBXBuildFile; fileRef = 5F11C0032F2323B2005A3C39 /* inline-svg.js */; };
 		E818BE962F2323B2005A3C39 /* service_worker.js in Resources */ = {isa = PBXBuildFile; fileRef = E818BE6E2F2323B2005A3C39 /* service_worker.js */; };
 		E818BE972F2323B2005A3C39 /* pattern-light3.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE6F2F2323B2005A3C39 /* pattern-light3.png */; };
 		E818BE982F2323B2005A3C39 /* options.css in Resources */ = {isa = PBXBuildFile; fileRef = E818BE702F2323B2005A3C39 /* options.css */; };
@@ -70,6 +74,7 @@
 		E818BE9C2F2323B2005A3C39 /* gear.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE4C2F2323B2005A3C39 /* gear.png */; };
 		E818BE9D2F2323B2005A3C39 /* icon16.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE4D2F2323B2005A3C39 /* icon16.png */; };
 		E818BE9E2F2323B2005A3C39 /* migrate-settings.htm in Resources */ = {isa = PBXBuildFile; fileRef = E818BE4E2F2323B2005A3C39 /* migrate-settings.htm */; };
+		D1D001110000000000000003 /* video-playback.js in Resources */ = {isa = PBXBuildFile; fileRef = D1D001110000000000000001 /* video-playback.js */; };
 		E818BE9F2F2323B2005A3C39 /* js.js in Resources */ = {isa = PBXBuildFile; fileRef = E818BE4F2F2323B2005A3C39 /* js.js */; };
 		E818BEA02F2323B2005A3C39 /* icon.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE502F2323B2005A3C39 /* icon.png */; };
 		E818BEA12F2323B2005A3C39 /* popup.js in Resources */ = {isa = PBXBuildFile; fileRef = E818BE512F2323B2005A3C39 /* popup.js */; };
@@ -99,6 +104,9 @@
 		E818BEBB2F2323B2005A3C39 /* pattern-light7.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE6B2F2323B2005A3C39 /* pattern-light7.png */; };
 		E818BEBC2F2323B2005A3C39 /* pattern-light6.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE6C2F2323B2005A3C39 /* pattern-light6.png */; };
 		E818BEBD2F2323B2005A3C39 /* pattern-light2.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE6D2F2323B2005A3C39 /* pattern-light2.png */; };
+		5F11A0022F2323B2005A3C39 /* filter-settings.js in Resources */ = {isa = PBXBuildFile; fileRef = 5F11A0032F2323B2005A3C39 /* filter-settings.js */; };
+		5F11B0022F2323B2005A3C39 /* image-classifier.js in Resources */ = {isa = PBXBuildFile; fileRef = 5F11B0032F2323B2005A3C39 /* image-classifier.js */; };
+		5F11C0022F2323B2005A3C39 /* inline-svg.js in Resources */ = {isa = PBXBuildFile; fileRef = 5F11C0032F2323B2005A3C39 /* inline-svg.js */; };
 		E818BEBE2F2323B2005A3C39 /* service_worker.js in Resources */ = {isa = PBXBuildFile; fileRef = E818BE6E2F2323B2005A3C39 /* service_worker.js */; };
 		E818BEBF2F2323B2005A3C39 /* pattern-light3.png in Resources */ = {isa = PBXBuildFile; fileRef = E818BE6F2F2323B2005A3C39 /* pattern-light3.png */; };
 		E818BEC02F2323B2005A3C39 /* options.css in Resources */ = {isa = PBXBuildFile; fileRef = E818BE702F2323B2005A3C39 /* options.css */; };
@@ -174,6 +182,7 @@
 		E818BE4C2F2323B2005A3C39 /* gear.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = gear.png; path = ../../gear.png; sourceTree = "<group>"; };
 		E818BE4D2F2323B2005A3C39 /* icon16.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = icon16.png; path = ../../icon16.png; sourceTree = "<group>"; };
 		E818BE4E2F2323B2005A3C39 /* migrate-settings.htm */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = "migrate-settings.htm"; path = "../../migrate-settings.htm"; sourceTree = "<group>"; };
+		D1D001110000000000000001 /* video-playback.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = video-playback.js; path = ../../video-playback.js; sourceTree = "<group>"; };
 		E818BE4F2F2323B2005A3C39 /* js.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = js.js; path = ../../js.js; sourceTree = "<group>"; };
 		E818BE502F2323B2005A3C39 /* icon.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = icon.png; path = ../../icon.png; sourceTree = "<group>"; };
 		E818BE512F2323B2005A3C39 /* popup.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = popup.js; path = ../../popup.js; sourceTree = "<group>"; };
@@ -203,6 +212,9 @@
 		E818BE6B2F2323B2005A3C39 /* pattern-light7.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "pattern-light7.png"; path = "../../pattern-light7.png"; sourceTree = "<group>"; };
 		E818BE6C2F2323B2005A3C39 /* pattern-light6.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "pattern-light6.png"; path = "../../pattern-light6.png"; sourceTree = "<group>"; };
 		E818BE6D2F2323B2005A3C39 /* pattern-light2.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "pattern-light2.png"; path = "../../pattern-light2.png"; sourceTree = "<group>"; };
+		5F11A0032F2323B2005A3C39 /* filter-settings.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = filter-settings.js; path = ../../filter-settings.js; sourceTree = "<group>"; };
+		5F11B0032F2323B2005A3C39 /* image-classifier.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = image-classifier.js; path = ../../image-classifier.js; sourceTree = "<group>"; };
+		5F11C0032F2323B2005A3C39 /* inline-svg.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = inline-svg.js; path = ../../inline-svg.js; sourceTree = "<group>"; };
 		E818BE6E2F2323B2005A3C39 /* service_worker.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = service_worker.js; path = ../../service_worker.js; sourceTree = "<group>"; };
 		E818BE6F2F2323B2005A3C39 /* pattern-light3.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "pattern-light3.png"; path = "../../pattern-light3.png"; sourceTree = "<group>"; };
 		E818BE702F2323B2005A3C39 /* options.css */ = {isa = PBXFileReference; lastKnownFileType = text.css; name = options.css; path = ../../options.css; sourceTree = "<group>"; };
@@ -341,6 +353,7 @@
 				E818BE4C2F2323B2005A3C39 /* gear.png */,
 				E818BE4D2F2323B2005A3C39 /* icon16.png */,
 				E818BE4E2F2323B2005A3C39 /* migrate-settings.htm */,
+				D1D001110000000000000001 /* video-playback.js */,
 				E818BE4F2F2323B2005A3C39 /* js.js */,
 				E818BE502F2323B2005A3C39 /* icon.png */,
 				E818BE512F2323B2005A3C39 /* popup.js */,
@@ -370,6 +383,9 @@
 				E818BE6B2F2323B2005A3C39 /* pattern-light7.png */,
 				E818BE6C2F2323B2005A3C39 /* pattern-light6.png */,
 				E818BE6D2F2323B2005A3C39 /* pattern-light2.png */,
+				5F11A0032F2323B2005A3C39 /* filter-settings.js */,
+				5F11B0032F2323B2005A3C39 /* image-classifier.js */,
+				5F11C0032F2323B2005A3C39 /* inline-svg.js */,
 				E818BE6E2F2323B2005A3C39 /* service_worker.js */,
 				E818BE6F2F2323B2005A3C39 /* pattern-light3.png */,
 				E818BE702F2323B2005A3C39 /* options.css */,
@@ -566,9 +582,13 @@
 				E818BEB02F2323B2005A3C39 /* undo.png in Resources */,
 				E818BEA02F2323B2005A3C39 /* icon.png in Resources */,
 				E818BEB32F2323B2005A3C39 /* migrate-settings.js in Resources */,
+				5F11A0022F2323B2005A3C39 /* filter-settings.js in Resources */,
+				5F11B0022F2323B2005A3C39 /* image-classifier.js in Resources */,
+				5F11C0022F2323B2005A3C39 /* inline-svg.js in Resources */,
 				E818BEBE2F2323B2005A3C39 /* service_worker.js in Resources */,
 				E818BEB22F2323B2005A3C39 /* pattern1.png in Resources */,
 				E818BEB92F2323B2005A3C39 /* popup.css in Resources */,
+				D1D001110000000000000003 /* video-playback.js in Resources */,
 				E818BE9F2F2323B2005A3C39 /* js.js in Resources */,
 				E818BEAE2F2323B2005A3C39 /* pattern2.png in Resources */,
 				E818BEAA2F2323B2005A3C39 /* pattern5.png in Resources */,
@@ -611,9 +631,13 @@
 				E818BE882F2323B2005A3C39 /* undo.png in Resources */,
 				E818BE782F2323B2005A3C39 /* icon.png in Resources */,
 				E818BE8B2F2323B2005A3C39 /* migrate-settings.js in Resources */,
+				5F11A0012F2323B2005A3C39 /* filter-settings.js in Resources */,
+				5F11B0012F2323B2005A3C39 /* image-classifier.js in Resources */,
+				5F11C0012F2323B2005A3C39 /* inline-svg.js in Resources */,
 				E818BE962F2323B2005A3C39 /* service_worker.js in Resources */,
 				E818BE8A2F2323B2005A3C39 /* pattern1.png in Resources */,
 				E818BE912F2323B2005A3C39 /* popup.css in Resources */,
+				D1D001110000000000000002 /* video-playback.js in Resources */,
 				E818BE772F2323B2005A3C39 /* js.js in Resources */,
 				E818BE862F2323B2005A3C39 /* pattern2.png in Resources */,
 				E818BE822F2323B2005A3C39 /* pattern5.png in Resources */,
@@ -835,7 +859,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = Q2DJH3DFLH;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "iOS (Extension)/Info.plist";
@@ -869,7 +893,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = Q2DJH3DFLH;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "iOS (Extension)/Info.plist";
@@ -906,7 +930,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = Q2DJH3DFLH;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "iOS (App)/Info.plist";
@@ -947,7 +971,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = Q2DJH3DFLH;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "iOS (App)/Info.plist";
@@ -988,7 +1012,7 @@
 			buildSettings = {
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = Q2DJH3DFLH;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1025,7 +1049,7 @@
 			buildSettings = {
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = Q2DJH3DFLH;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1064,7 +1088,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = Q2DJH3DFLH;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1107,7 +1131,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 11;
 				DEVELOPMENT_TEAM = Q2DJH3DFLH;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;

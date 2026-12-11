@@ -9,8 +9,18 @@
    },
    "content_scripts": [ {
       "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true,
+      "js": [ "video-playback.js" ],
+      "matches": [ "<all_urls>" ],
+      "run_at": "document_start",
+      "world": "MAIN"
+   }, {
+      "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true,
       "css": [ "css.css" ],
-      "js": [ "js.js" ],
+      "js": [ "filter-settings.js", "image-classifier.js", "inline-svg.js", "js.js" ],
       "matches": [ "\u003Call_urls>" ],
       "run_at": "document_start"
    } ],
@@ -21,11 +31,12 @@
       "48": "icon48.png"
    },
    "manifest_version": 3,
+   "host_permissions": [ "https://images.offerup.com/*", "https://static.offerup.com/*" ],
    "name": "Wizmage Image Hider",
    "options_page": "options.htm",
    "permissions": [ "tabs", "storage", "nativeMessaging" ],
    "short_name": "Wizmage",
-   "version": "4.1.8",
+   "version": "4.1.13",
    "web_accessible_resources": [ {
       "matches": [ "\u003Call_urls>" ],
       "resources": [ "pattern0.png", "pattern1.png", "pattern2.png", "pattern3.png", "pattern4.png", "pattern5.png", "pattern6.png", "pattern7.png", "pattern-light0.png", "pattern-light1.png", "pattern-light2.png", "pattern-light3.png", "pattern-light4.png", "pattern-light5.png", "pattern-light6.png", "pattern-light7.png", "eye.svg", "undo.png", "css.css" ]
